@@ -22,90 +22,65 @@ struct LongerDaysWidgetBundle: WidgetBundle {
 
 struct DaylightEntry: TimelineEntry {
     let date: Date
-    let widgetData: WidgetData?
+    /// `nil` when no location has been set in the app yet.
+    let snapshot: DaylightSnapshot?
 }
 
 // MARK: - Timeline Provider
 
+/// Computes each entry from the saved location, so the widget stays current
+/// even when the app hasn't been opened for a while.
 struct DaylightTimelineProvider: TimelineProvider {
     typealias Entry = DaylightEntry
 
+    /// Number of upcoming midnights to prepare entries for.
+    private let daysAhead = 3
+
     func placeholder(in context: Context) -> DaylightEntry {
-        DaylightEntry(date: Date(), widgetData: sampleData)
+        DaylightEntry(date: Date(), snapshot: DaylightSnapshot(location: .sample))
     }
 
     func getSnapshot(in context: Context, completion: @escaping (DaylightEntry) -> Void) {
-        let entry = DaylightEntry(
-            date: Date(),
-            widgetData: SharedDataManager.shared.loadWidgetData() ?? sampleData
-        )
-        completion(entry)
+        let location = LocationStore.load() ?? .sample
+        completion(DaylightEntry(date: Date(), snapshot: DaylightSnapshot(location: location)))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<DaylightEntry>) -> Void) {
-        let currentDate = Date()
-        var widgetData = SharedDataManager.shared.loadWidgetData()
+        let now = Date()
 
-        if widgetData == nil {
-            widgetData = calculateFreshData()
+        guard let location = LocationStore.load() else {
+            // Nothing to show until the app saves a location; it reloads us then.
+            completion(Timeline(entries: [DaylightEntry(date: now, snapshot: nil)], policy: .never))
+            return
         }
 
-        let entry = DaylightEntry(date: currentDate, widgetData: widgetData)
+        // One entry now, then one at each of the next few midnights at the location.
+        let calendar = location.calendar
+        let today = calendar.startOfDay(for: now)
+        let midnights = (1...daysAhead).compactMap { calendar.date(byAdding: .day, value: $0, to: today) }
+        let entries = ([now] + midnights).map { DaylightEntry(date: $0, snapshot: DaylightSnapshot(date: $0, location: location)) }
 
-        let calendar = Calendar.current
-        let tomorrow = calendar.startOfDay(for: calendar.date(byAdding: .day, value: 1, to: currentDate)!)
-
-        let timeline = Timeline(entries: [entry], policy: .after(tomorrow))
-        completion(timeline)
+        completion(Timeline(entries: entries, policy: .after(midnights.last ?? now)))
     }
+}
 
-    private func calculateFreshData() -> WidgetData? {
-        guard let locationData = SharedDataManager.shared.loadLocation() else {
-            return nil
+/// Shown when no location has been set.
+struct NoLocationView: View {
+    var body: some View {
+        VStack {
+            Image(systemName: "location.slash")
+                .foregroundColor(Theme.secondaryText)
+            Text("Open app to set location")
+                .font(.caption)
+                .foregroundColor(Theme.secondaryText)
         }
-
-        let location = locationData.coordinate
-        let locationName = locationData.name
-
-        let today = Date()
-        let calendar = Calendar.current
-        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
-
-        let solsticeInfo = SolsticeInfo(for: today)
-        let (recentSolstice, _) = solsticeInfo.mostRecentSolstice(before: today)
-
-        let dateFormatter = DateFormatter()
-        dateFormatter.dateFormat = "MMM d"
-        let solsticeLabel = dateFormatter.string(from: recentSolstice)
-
-        return WidgetData(
-            lastUpdated: today,
-            latitude: location.latitude,
-            longitude: location.longitude,
-            locationName: locationName,
-            cumulativeChangeSeconds: SolarCalculator.cumulativeDaylightChangeSeconds(
-                since: recentSolstice, to: today, at: location) ?? 0,
-            dailyChangeSeconds: SolarCalculator.dailyChangeSeconds(
-                from: yesterday, to: today, at: location) ?? 0,
-            isGainingDaylight: solsticeInfo.season(for: today) == .gainingDaylight,
-            solsticeLabel: solsticeLabel,
-            progress: solsticeInfo.progressThroughHalfYear(for: today)
-        )
     }
+}
 
-    private var sampleData: WidgetData {
-        WidgetData(
-            lastUpdated: Date(),
-            latitude: 37.7749,
-            longitude: -122.4194,
-            locationName: "San Francisco",
-            cumulativeChangeSeconds: 2820,
-            dailyChangeSeconds: 138,
-            isGainingDaylight: true,
-            solsticeLabel: "Dec 21",
-            progress: 0.15
-        )
-    }
+private extension DaylightSnapshot {
+    var cumulativeText: String { DurationFormat.compact(cumulativeChangeSeconds, signed: true) }
+    var dailyText: String { DurationFormat.compact(dailyChangeSeconds, signed: true) }
+    var gainedOrLost: String { isGainingDaylight ? "Gained" : "Lost" }
 }
 
 // MARK: - Widget Definitions
@@ -118,8 +93,8 @@ struct CumulativeWidget: Widget {
             CumulativeWidgetView(entry: entry)
                 .containerBackground(Theme.background, for: .widget)
         }
-        .configurationDisplayName("Daylight Gained")
-        .description("Total daylight gained since the solstice")
+        .configurationDisplayName("Daylight Since Solstice")
+        .description("Total daylight gained or lost since the last solstice")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -147,7 +122,7 @@ struct CombinedWidget: Widget {
                 .containerBackground(Theme.background, for: .widget)
         }
         .configurationDisplayName("Daylight Summary")
-        .description("Today's change and total gained since solstice")
+        .description("Today's change and the total since the last solstice")
         .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
@@ -171,9 +146,9 @@ struct CumulativeWidgetView: View {
 
     @ViewBuilder
     private var smallCumulativeView: some View {
-        if let data = entry.widgetData {
+        if let data = entry.snapshot {
             VStack(spacing: 4) {
-                Text(data.cumulativeFormatted)
+                Text(data.cumulativeText)
                     .font(.system(size: 32, weight: .bold, design: .rounded))
                     .foregroundColor(Theme.gainColor(data.isGainingDaylight))
                     .minimumScaleFactor(0.7)
@@ -187,20 +162,20 @@ struct CumulativeWidgetView: View {
                     .padding(.top, 8)
             }
         } else {
-            noDataView
+            NoLocationView()
         }
     }
 
     @ViewBuilder
     private var mediumCumulativeView: some View {
-        if let data = entry.widgetData {
+        if let data = entry.snapshot {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Daylight Gained")
+                    Text("Daylight \(data.gainedOrLost)")
                         .font(.caption)
                         .foregroundColor(Theme.secondaryText)
 
-                    Text(data.cumulativeFormatted)
+                    Text(data.cumulativeText)
                         .font(.system(size: 36, weight: .bold, design: .rounded))
                         .foregroundColor(Theme.gainColor(data.isGainingDaylight))
 
@@ -222,17 +197,7 @@ struct CumulativeWidgetView: View {
                 }
             }
         } else {
-            noDataView
-        }
-    }
-
-    private var noDataView: some View {
-        VStack {
-            Image(systemName: "location.slash")
-                .foregroundColor(Theme.secondaryText)
-            Text("Open app to set location")
-                .font(.caption)
-                .foregroundColor(Theme.secondaryText)
+            NoLocationView()
         }
     }
 }
@@ -256,13 +221,13 @@ struct DailyWidgetView: View {
 
     @ViewBuilder
     private var smallDailyView: some View {
-        if let data = entry.widgetData {
+        if let data = entry.snapshot {
             VStack(spacing: 8) {
                 Image(systemName: data.isGainingDaylight ? "arrow.up.circle.fill" : "arrow.down.circle.fill")
                     .font(.system(size: 24))
                     .foregroundColor(Theme.gainColor(data.isGainingDaylight))
 
-                Text(data.dailyFormatted)
+                Text(data.dailyText)
                     .font(.system(size: 28, weight: .bold, design: .rounded))
                     .foregroundColor(Theme.gainColor(data.isGainingDaylight))
                     .minimumScaleFactor(0.7)
@@ -272,13 +237,13 @@ struct DailyWidgetView: View {
                     .foregroundColor(Theme.secondaryText)
             }
         } else {
-            noDataView
+            NoLocationView()
         }
     }
 
     @ViewBuilder
     private var mediumDailyView: some View {
-        if let data = entry.widgetData {
+        if let data = entry.snapshot {
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
@@ -289,7 +254,7 @@ struct DailyWidgetView: View {
                             .foregroundColor(Theme.secondaryText)
                     }
 
-                    Text(data.dailyFormatted)
+                    Text(data.dailyText)
                         .font(.system(size: 36, weight: .bold, design: .rounded))
                         .foregroundColor(Theme.gainColor(data.isGainingDaylight))
 
@@ -305,17 +270,7 @@ struct DailyWidgetView: View {
                     .foregroundColor(Theme.gainColor(data.isGainingDaylight))
             }
         } else {
-            noDataView
-        }
-    }
-
-    private var noDataView: some View {
-        VStack {
-            Image(systemName: "location.slash")
-                .foregroundColor(Theme.secondaryText)
-            Text("Open app to set location")
-                .font(.caption)
-                .foregroundColor(Theme.secondaryText)
+            NoLocationView()
         }
     }
 }
@@ -339,10 +294,10 @@ struct CombinedWidgetView: View {
 
     @ViewBuilder
     private var smallCombinedView: some View {
-        if let data = entry.widgetData {
+        if let data = entry.snapshot {
             VStack(spacing: 12) {
                 VStack(spacing: 2) {
-                    Text(data.cumulativeFormatted)
+                    Text(data.cumulativeText)
                         .font(.system(size: 24, weight: .bold, design: .rounded))
                         .foregroundColor(Theme.gainColor(data.isGainingDaylight))
                     Text("since \(data.solsticeLabel)")
@@ -356,7 +311,7 @@ struct CombinedWidgetView: View {
                 HStack {
                     Image(systemName: data.isGainingDaylight ? "arrow.up" : "arrow.down")
                         .font(.system(size: 12, weight: .semibold))
-                    Text(data.dailyFormatted)
+                    Text(data.dailyText)
                         .font(.system(size: 16, weight: .semibold, design: .rounded))
                     Text("today")
                         .font(.system(size: 10))
@@ -364,20 +319,20 @@ struct CombinedWidgetView: View {
                 .foregroundColor(Theme.gainColor(data.isGainingDaylight))
             }
         } else {
-            noDataView
+            NoLocationView()
         }
     }
 
     @ViewBuilder
     private var mediumCombinedView: some View {
-        if let data = entry.widgetData {
+        if let data = entry.snapshot {
             HStack(spacing: 0) {
                 VStack(spacing: 4) {
-                    Text("Total Gained")
+                    Text("Total \(data.gainedOrLost)")
                         .font(.caption)
                         .foregroundColor(Theme.secondaryText)
 
-                    Text(data.cumulativeFormatted)
+                    Text(data.cumulativeText)
                         .font(.system(size: 28, weight: .bold, design: .rounded))
                         .foregroundColor(Theme.gainColor(data.isGainingDaylight))
                         .minimumScaleFactor(0.7)
@@ -401,30 +356,20 @@ struct CombinedWidgetView: View {
                     HStack(spacing: 4) {
                         Image(systemName: data.isGainingDaylight ? "arrow.up" : "arrow.down")
                             .font(.system(size: 18, weight: .semibold))
-                        Text(data.dailyFormatted)
+                        Text(data.dailyText)
                             .font(.system(size: 28, weight: .bold, design: .rounded))
                     }
                     .foregroundColor(Theme.gainColor(data.isGainingDaylight))
                     .minimumScaleFactor(0.7)
 
-                    Text(data.isGainingDaylight ? "gained" : "lost")
+                    Text(data.gainedOrLost.lowercased())
                         .font(.caption2)
                         .foregroundColor(Theme.secondaryText)
                 }
                 .frame(maxWidth: .infinity)
             }
         } else {
-            noDataView
-        }
-    }
-
-    private var noDataView: some View {
-        VStack {
-            Image(systemName: "location.slash")
-                .foregroundColor(Theme.secondaryText)
-            Text("Open app to set location")
-                .font(.caption)
-                .foregroundColor(Theme.secondaryText)
+            NoLocationView()
         }
     }
 }

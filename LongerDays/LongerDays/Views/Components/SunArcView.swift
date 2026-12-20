@@ -7,6 +7,9 @@ struct SunArcView: View {
     let lastLight: Date?
     let currentTime: Date
 
+    /// The location's time zone, which defines where midnight falls on the arc.
+    @Environment(\.timeZone) private var timeZone
+
     private let arcHeight: CGFloat = 180
 
     var body: some View {
@@ -171,7 +174,8 @@ struct SunArcView: View {
     // MARK: - Arc Calculations
 
     private func xPosition(for time: Date, width: CGFloat) -> CGFloat {
-        let calendar = Calendar.current
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
         let startOfDay = calendar.startOfDay(for: time)
         let secondsSinceMidnight = time.timeIntervalSince(startOfDay)
         let totalSecondsInDay: TimeInterval = 24 * 60 * 60

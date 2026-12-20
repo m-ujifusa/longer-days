@@ -1,5 +1,5 @@
 import SwiftUI
-import UserNotifications
+import Combine
 import BackgroundTasks
 import WidgetKit
 
@@ -8,9 +8,10 @@ struct LongerDaysApp: App {
     @StateObject private var locationManager = LocationManager()
     @StateObject private var notificationManager = NotificationManager()
     @StateObject private var userPreferences = UserPreferences()
+    @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        registerBackgroundTasks()
+        BackgroundRefresh.register()
     }
 
     var body: some Scene {
@@ -19,73 +20,77 @@ struct LongerDaysApp: App {
                 .environmentObject(locationManager)
                 .environmentObject(notificationManager)
                 .environmentObject(userPreferences)
-                .onAppear {
-                    requestNotificationPermission()
-                    scheduleBackgroundRefresh()
+                .task {
                     locationManager.requestLocationPermission()
-                    refreshWidgetData()
+                    await notificationManager.requestAuthorization()
+                    await rescheduleNotifications()
+                }
+                // Any preference change rewrites the pending notifications, whose
+                // text and times are fixed when they are scheduled.
+                .onReceive(userPreferences.objectWillChange.debounce(for: .milliseconds(300), scheduler: RunLoop.main)) { _ in
+                    Task { await rescheduleNotifications() }
+                }
+                .onChange(of: locationManager.location) { _, _ in
+                    WidgetCenter.shared.reloadAllTimelines()
+                    Task { await rescheduleNotifications() }
                 }
         }
-    }
-
-    private func requestNotificationPermission() {
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { granted, error in
-            if granted {
-                Task { @MainActor in
-                    await notificationManager.scheduleNextNotification(
-                        preferences: userPreferences,
-                        location: locationManager.currentLocation
-                    )
-                }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                Task { await rescheduleNotifications() }
+            case .background:
+                BackgroundRefresh.schedule()
+                WidgetCenter.shared.reloadAllTimelines()
+            default:
+                break
             }
         }
     }
 
-    private func registerBackgroundTasks() {
-        BGTaskScheduler.shared.register(
-            forTaskWithIdentifier: "com.longerdays.refresh",
-            using: nil
-        ) { task in
-            self.handleBackgroundRefresh(task: task as! BGAppRefreshTask)
-        }
-    }
-
-    private func handleBackgroundRefresh(task: BGAppRefreshTask) {
-        scheduleBackgroundRefresh()
-
-        task.expirationHandler = {
-            task.setTaskCompleted(success: false)
-        }
-
-        Task {
-            // Update widget data
-            refreshWidgetData()
-
-            await notificationManager.scheduleNextNotification(
-                preferences: userPreferences,
-                location: locationManager.currentLocation
-            )
-            task.setTaskCompleted(success: true)
-        }
-    }
-
-    private func refreshWidgetData() {
-        guard let location = locationManager.currentLocation else { return }
-        SharedDataManager.shared.updateWidgetData(
-            location: location,
-            locationName: locationManager.locationName
+    private func rescheduleNotifications() async {
+        await notificationManager.reschedule(
+            settings: userPreferences.notificationSettings,
+            location: locationManager.location
         )
-        WidgetCenter.shared.reloadAllTimelines()
+    }
+}
+
+/// Tops up the 64 pending notifications and refreshes the widget while the
+/// app is not running. Reads everything from storage, so it doesn't depend on
+/// the app's UI objects.
+enum BackgroundRefresh {
+    static let identifier = "com.longerdays.refresh"
+
+    static func register() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: nil) { task in
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            handle(refreshTask)
+        }
     }
 
-    private func scheduleBackgroundRefresh() {
-        let request = BGAppRefreshTaskRequest(identifier: "com.longerdays.refresh")
-        request.earliestBeginDate = Date(timeIntervalSinceNow: 3600) // 1 hour
-
+    static func schedule() {
+        let request = BGAppRefreshTaskRequest(identifier: identifier)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: 6 * 3600)
         do {
             try BGTaskScheduler.shared.submit(request)
         } catch {
             print("Failed to schedule background refresh: \(error)")
         }
+    }
+
+    private static func handle(_ task: BGAppRefreshTask) {
+        schedule()
+
+        let work = Task {
+            let settings = UserPreferences().notificationSettings
+            _ = await NotificationManager.schedule(settings: settings, location: LocationStore.load())
+            WidgetCenter.shared.reloadAllTimelines()
+            task.setTaskCompleted(success: !Task.isCancelled)
+        }
+        task.expirationHandler = { work.cancel() }
     }
 }

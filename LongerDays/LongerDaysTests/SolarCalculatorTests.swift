@@ -4,544 +4,355 @@ import CoreLocation
 
 final class SolarCalculatorTests: XCTestCase {
 
-    // Minneapolis coordinates from the spec
-    let minneapolis = CLLocationCoordinate2D(latitude: 44.9778, longitude: -93.2650)
+    let minneapolis = SavedLocation(latitude: 44.9778, longitude: -93.2650, name: "Minneapolis, MN",
+                                    timeZoneIdentifier: "America/Chicago", isManual: true)
+    let sydney = SavedLocation(latitude: -33.8688, longitude: 151.2093, name: "Sydney",
+                               timeZoneIdentifier: "Australia/Sydney", isManual: true)
+    let tokyo = SavedLocation(latitude: 35.6762, longitude: 139.6503, name: "Tokyo",
+                              timeZoneIdentifier: "Asia/Tokyo", isManual: true)
 
-    // MARK: - Daylight Duration Tests
-
-    func testWinterSolsticeDaylight() {
-        // December 21, 2024 - shortest day ~8 hours 46 minutes (526 minutes)
-        let calendar = Calendar.current
-        var components = DateComponents()
-        components.year = 2024
-        components.month = 12
-        components.day = 21
-        let winterSolstice = calendar.date(from: components)!
-
-        guard let daylight = SolarCalculator.calculateDaylight(for: winterSolstice, at: minneapolis) else {
-            XCTFail("Failed to calculate winter solstice daylight")
-            return
-        }
-
-        // Expected: ~526 minutes (8 hr 46 min), allow 10 minute tolerance
-        let expectedMinutes = 526
-        assertIntEqual(daylight.daylightMinutes, expectedMinutes, accuracy: 10,
-                      "Winter solstice daylight should be approximately 8 hr 46 min")
-
-        print("Winter Solstice (Dec 21, 2024):")
-        print("  Sunrise: \(daylight.sunrise)")
-        print("  Sunset: \(daylight.sunset)")
-        print("  Duration: \(daylight.daylightMinutes) minutes (\(daylight.formattedDuration))")
+    /// A date at the given local time at `location`.
+    func date(_ year: Int, _ month: Int, _ day: Int, hour: Int = 12, minute: Int = 0,
+              at location: SavedLocation) -> Date {
+        location.calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
     }
 
-    func testSummerSolsticeDaylight() {
-        // June 20, 2025 - longest day ~15 hours 37 minutes (937 minutes)
-        let calendar = Calendar.current
-        var components = DateComponents()
-        components.year = 2025
-        components.month = 6
-        components.day = 20
-        let summerSolstice = calendar.date(from: components)!
-
-        guard let daylight = SolarCalculator.calculateDaylight(for: summerSolstice, at: minneapolis) else {
-            XCTFail("Failed to calculate summer solstice daylight")
-            return
-        }
-
-        // Expected: ~937 minutes (15 hr 37 min), allow 10 minute tolerance
-        let expectedMinutes = 937
-        assertIntEqual(daylight.daylightMinutes, expectedMinutes, accuracy: 10,
-                      "Summer solstice daylight should be approximately 15 hr 37 min")
-
-        print("Summer Solstice (Jun 20, 2025):")
-        print("  Sunrise: \(daylight.sunrise)")
-        print("  Sunset: \(daylight.sunset)")
-        print("  Duration: \(daylight.daylightMinutes) minutes (\(daylight.formattedDuration))")
+    func utc(_ year: Int, _ month: Int, _ day: Int, _ hour: Int, _ minute: Int) -> Date {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "UTC")!
+        return calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
     }
 
-    func testDaylightChange() {
-        // Test that daylight increases from Dec 21 to Dec 22
-        let calendar = Calendar.current
-        var components = DateComponents()
-        components.year = 2024
-        components.month = 12
-        components.day = 21
-        let dec21 = calendar.date(from: components)!
-
-        components.day = 22
-        let dec22 = calendar.date(from: components)!
-
-        guard let change = SolarCalculator.daylightChange(from: dec21, to: dec22, at: minneapolis) else {
-            XCTFail("Failed to calculate daylight change")
-            return
-        }
-
-        // After winter solstice, days should get longer (change >= 0)
-        XCTAssertGreaterThanOrEqual(change, 0,
-                                    "Days should start getting longer after winter solstice")
-
-        print("Daylight change from Dec 21 to Dec 22: \(change) minutes")
+    func daylight(_ location: SavedLocation, _ date: Date) throws -> SolarCalculator.DaylightInfo {
+        try XCTUnwrap(SolarCalculator.calculateDaylight(for: date, at: location.coordinate, timeZone: location.timeZone))
     }
 
-    // MARK: - Solstice Detection Tests
-
-    func testSolsticeDetection() {
-        let calendar = Calendar.current
-
-        // Test winter solstice detection
-        var components = DateComponents()
-        components.year = 2024
-        components.month = 12
-        components.day = 21
-        let winterDate = calendar.date(from: components)!
-
-        let solsticeInfo = SolsticeInfo(for: winterDate)
-        let winterResult = solsticeInfo.isSolstice(winterDate)
-        XCTAssertEqual(winterResult, .winter, "Dec 21, 2024 should be detected as winter solstice")
-
-        // Test summer solstice detection
-        components.year = 2025
-        components.month = 6
-        components.day = 20
-        let summerDate = calendar.date(from: components)!
-
-        let summerInfo = SolsticeInfo(for: summerDate)
-        let summerResult = summerInfo.isSolstice(summerDate)
-        XCTAssertEqual(summerResult, .summer, "Jun 20, 2025 should be detected as summer solstice")
-
-        // Test non-solstice day
-        components.month = 3
-        components.day = 15
-        let regularDate = calendar.date(from: components)!
-        let regularResult = summerInfo.isSolstice(regularDate)
-        XCTAssertNil(regularResult, "Mar 15 should not be detected as a solstice")
+    func localTime(_ date: Date, _ location: SavedLocation) -> (hour: Int, minute: Int) {
+        let parts = location.calendar.dateComponents([.hour, .minute], from: date)
+        return (parts.hour!, parts.minute!)
     }
 
-    func testSeasonDetection() {
-        let calendar = Calendar.current
-        var components = DateComponents()
+    // MARK: - Daylight duration
 
-        // January should be gaining daylight (after winter solstice)
-        components.year = 2025
-        components.month = 1
-        components.day = 15
-        let january = calendar.date(from: components)!
-        let janInfo = SolsticeInfo(for: january)
-        XCTAssertEqual(janInfo.season(for: january), .gainingDaylight,
-                      "January should be in 'gaining daylight' season")
-
-        // July should be losing daylight (after summer solstice)
-        components.month = 7
-        components.day = 15
-        let july = calendar.date(from: components)!
-        let julyInfo = SolsticeInfo(for: july)
-        XCTAssertEqual(julyInfo.season(for: july), .losingDaylight,
-                      "July should be in 'losing daylight' season")
+    func testWinterSolsticeDaylight() throws {
+        // Minneapolis, Dec 21 2024: about 8 h 46 min
+        let info = try daylight(minneapolis, date(2024, 12, 21, at: minneapolis))
+        assertIntEqual(info.daylightMinutes, 526, accuracy: 5, "Winter solstice daylight")
     }
 
-    // MARK: - Cumulative Change Tests
-
-    func testCumulativeChange() {
-        let calendar = Calendar.current
-        var components = DateComponents()
-
-        // Winter solstice
-        components.year = 2024
-        components.month = 12
-        components.day = 21
-        let winterSolstice = calendar.date(from: components)!
-
-        // A month later
-        components.year = 2025
-        components.month = 1
-        components.day = 21
-        let monthLater = calendar.date(from: components)!
-
-        guard let cumulativeChange = SolarCalculator.cumulativeDaylightChange(
-            since: winterSolstice,
-            to: monthLater,
-            at: minneapolis
-        ) else {
-            XCTFail("Failed to calculate cumulative change")
-            return
-        }
-
-        // After a month, we should have gained significant daylight
-        XCTAssertGreaterThan(cumulativeChange, 20,
-                            "Should have gained at least 20 minutes after a month")
-
-        print("Cumulative daylight change from Dec 21 to Jan 21: \(cumulativeChange) minutes")
+    func testSummerSolsticeDaylight() throws {
+        // Minneapolis, Jun 20 2025: about 15 h 37 min
+        let info = try daylight(minneapolis, date(2025, 6, 20, at: minneapolis))
+        assertIntEqual(info.daylightMinutes, 937, accuracy: 5, "Summer solstice daylight")
     }
 
-    // MARK: - Civil Twilight Tests
+    func testEquinoxDaylight() throws {
+        let info = try daylight(minneapolis, date(2025, 3, 20, at: minneapolis))
+        assertIntEqual(info.daylightMinutes, 730, accuracy: 10, "Equinox daylight is about 12 hours")
+    }
 
-    func testCivilTwilightCalculation() {
-        // Test that civil dawn is before sunrise and civil dusk is after sunset
-        let calendar = Calendar.current
-        var components = DateComponents()
-        components.year = 2025
-        components.month = 1
-        components.day = 15
-        let testDate = calendar.date(from: components)!
+    func testEquatorDaylightBarelyChanges() throws {
+        let equator = SavedLocation(latitude: 0, longitude: 0, name: "", timeZoneIdentifier: "UTC", isManual: true)
+        let december = try daylight(equator, date(2024, 12, 21, at: equator))
+        let june = try daylight(equator, date(2025, 6, 21, at: equator))
+        assertIntEqual(december.daylightMinutes, 727, accuracy: 10, "Equator daylight")
+        XCTAssertLessThan(abs(december.daylightMinutes - june.daylightMinutes), 5)
+    }
 
-        guard let daylight = SolarCalculator.calculateDaylight(for: testDate, at: minneapolis) else {
-            XCTFail("Failed to calculate daylight")
-            return
-        }
+    func testSunriseAndSunsetLocalTimes() throws {
+        // Minneapolis Dec 21 2024: sunrise 7:49, sunset 16:34 CST
+        let info = try daylight(minneapolis, date(2024, 12, 21, at: minneapolis))
+        let sunrise = localTime(info.sunrise, minneapolis)
+        let sunset = localTime(info.sunset, minneapolis)
+        assertIntEqual(sunrise.hour * 60 + sunrise.minute, 7 * 60 + 49, accuracy: 4, "Sunrise")
+        assertIntEqual(sunset.hour * 60 + sunset.minute, 16 * 60 + 34, accuracy: 4, "Sunset")
+    }
 
-        // Civil dawn (first light) should be before sunrise
-        if let civilDawn = daylight.civilDawn {
-            XCTAssertLessThan(civilDawn, daylight.sunrise,
-                             "Civil dawn should be before sunrise")
+    func testDaylightSavingTimeDay() throws {
+        // Jul 4 2025 in CDT: sunrise about 5:30, sunset about 21:02
+        let info = try daylight(minneapolis, date(2025, 7, 4, at: minneapolis))
+        let sunrise = localTime(info.sunrise, minneapolis)
+        assertIntEqual(sunrise.hour * 60 + sunrise.minute, 5 * 60 + 30, accuracy: 5, "DST sunrise")
+    }
 
-            // Civil twilight is typically 20-30 minutes before sunrise
-            let difference = daylight.sunrise.timeIntervalSince(civilDawn)
-            XCTAssertGreaterThan(difference, 15 * 60, "Civil dawn should be at least 15 min before sunrise")
-            XCTAssertLessThan(difference, 45 * 60, "Civil dawn should be less than 45 min before sunrise")
+    func testTimesUseTheLocationsTimeZone() throws {
+        // Tokyo Dec 21 2024: sunrise 6:47, sunset 16:32 JST, regardless of the device's zone.
+        let info = try daylight(tokyo, date(2024, 12, 21, at: tokyo))
+        let sunrise = localTime(info.sunrise, tokyo)
+        let sunset = localTime(info.sunset, tokyo)
+        assertIntEqual(sunrise.hour * 60 + sunrise.minute, 6 * 60 + 47, accuracy: 4, "Tokyo sunrise")
+        assertIntEqual(sunset.hour * 60 + sunset.minute, 16 * 60 + 32, accuracy: 4, "Tokyo sunset")
+        XCTAssertLessThan(info.sunrise, info.sunset)
+    }
 
-            print("Civil Dawn: \(civilDawn)")
-            print("Sunrise: \(daylight.sunrise)")
-            print("Difference: \(Int(difference / 60)) minutes")
-        } else {
-            XCTFail("Civil dawn should be calculated")
-        }
+    func testCivilTwilight() throws {
+        let info = try daylight(minneapolis, date(2025, 1, 15, at: minneapolis))
+        let dawn = try XCTUnwrap(info.civilDawn)
+        let dusk = try XCTUnwrap(info.civilDusk)
+        let before = info.sunrise.timeIntervalSince(dawn) / 60
+        let after = dusk.timeIntervalSince(info.sunset) / 60
+        XCTAssert((25...40).contains(before), "Civil dawn \(before) min before sunrise")
+        XCTAssert((25...40).contains(after), "Civil dusk \(after) min after sunset")
+    }
 
-        // Civil dusk (last light) should be after sunset
-        if let civilDusk = daylight.civilDusk {
-            XCTAssertGreaterThan(civilDusk, daylight.sunset,
-                                "Civil dusk should be after sunset")
+    func testPolarNightReturnsNil() {
+        let svalbard = SavedLocation(latitude: 78.22, longitude: 15.65, name: "", timeZoneIdentifier: "Europe/Oslo", isManual: true)
+        XCTAssertNil(SolarCalculator.calculateDaylight(for: date(2024, 12, 21, at: svalbard),
+                                                       at: svalbard.coordinate, timeZone: svalbard.timeZone))
+    }
 
-            // Civil twilight is typically 20-30 minutes after sunset
-            let difference = civilDusk.timeIntervalSince(daylight.sunset)
-            XCTAssertGreaterThan(difference, 15 * 60, "Civil dusk should be at least 15 min after sunset")
-            XCTAssertLessThan(difference, 45 * 60, "Civil dusk should be less than 45 min after sunset")
+    // MARK: - Changes
 
-            print("Sunset: \(daylight.sunset)")
-            print("Civil Dusk: \(civilDusk)")
-            print("Difference: \(Int(difference / 60)) minutes")
-        } else {
-            XCTFail("Civil dusk should be calculated")
+    func testDailyChangeInJanuary() throws {
+        let change = try XCTUnwrap(SolarCalculator.dailyChangeSeconds(
+            from: date(2025, 1, 15, at: minneapolis), to: date(2025, 1, 16, at: minneapolis),
+            at: minneapolis.coordinate, timeZone: minneapolis.timeZone))
+        XCTAssert((90...150).contains(change), "Mid-January gain was \(change)s")
+    }
+
+    func testCumulativeChangeTwoWeeksAfterSolstice() throws {
+        let change = try XCTUnwrap(SolarCalculator.cumulativeDaylightChangeSeconds(
+            since: date(2024, 12, 21, at: minneapolis), to: date(2025, 1, 4, at: minneapolis),
+            at: minneapolis.coordinate, timeZone: minneapolis.timeZone))
+        XCTAssert((5 * 60...12 * 60).contains(change), "Two-week gain was \(change)s")
+    }
+
+    func testVelocityPeaksAtEquinox() throws {
+        let equinox = try XCTUnwrap(SolarCalculator.daylightVelocity(
+            for: date(2025, 3, 20, at: minneapolis), at: minneapolis.coordinate, timeZone: minneapolis.timeZone))
+        let solstice = try XCTUnwrap(SolarCalculator.daylightVelocity(
+            for: date(2025, 6, 21, at: minneapolis), at: minneapolis.coordinate, timeZone: minneapolis.timeZone))
+        XCTAssertGreaterThan(equinox, 150)
+        XCTAssertLessThan(abs(solstice), 15)
+    }
+
+    // MARK: - Solstice and equinox dates
+
+    func testEventDatesMatchPublishedTimes() {
+        // Published UTC times (USNO). The mean formulas are within about an hour.
+        let expected: [(SolarEvent.Kind, Int, Date)] = [
+            (.decemberSolstice, 2024, utc(2024, 12, 21, 9, 20)),
+            (.marchEquinox, 2025, utc(2025, 3, 20, 9, 1)),
+            (.juneSolstice, 2025, utc(2025, 6, 21, 2, 42)),
+            (.septemberEquinox, 2025, utc(2025, 9, 22, 18, 19)),
+            (.decemberSolstice, 2025, utc(2025, 12, 21, 15, 3)),
+            (.juneSolstice, 2026, utc(2026, 6, 21, 8, 24)),
+            (.decemberSolstice, 2026, utc(2026, 12, 21, 20, 50)),
+        ]
+        for (kind, year, published) in expected {
+            let event = SolsticeInfo.events(for: year).first { $0.kind == kind }!
+            let minutesOff = abs(event.date.timeIntervalSince(published)) / 60
+            XCTAssertLessThan(minutesOff, 60, "\(kind) \(year) is off by \(Int(minutesOff)) min")
         }
     }
 
-    // MARK: - Seconds Precision Tests
-
-    func testDailyChangeSeconds() {
-        let calendar = Calendar.current
-        var components = DateComponents()
-        components.year = 2025
-        components.month = 1
-        components.day = 15
-        let day1 = calendar.date(from: components)!
-
-        components.day = 16
-        let day2 = calendar.date(from: components)!
-
-        guard let changeSeconds = SolarCalculator.dailyChangeSeconds(from: day1, to: day2, at: minneapolis) else {
-            XCTFail("Failed to calculate daily change in seconds")
-            return
-        }
-
-        // In January, we should be gaining daylight (positive change)
-        XCTAssertGreaterThan(changeSeconds, 0, "Should be gaining daylight in January")
-
-        // Typical daily gain in mid-January is 1-3 minutes (60-180 seconds)
-        XCTAssertGreaterThan(changeSeconds, 30, "Daily gain should be at least 30 seconds")
-        XCTAssertLessThan(changeSeconds, 300, "Daily gain should be less than 5 minutes")
-
-        print("Daily change (Jan 15-16): \(changeSeconds) seconds (\(changeSeconds / 60)m \(changeSeconds % 60)s)")
+    func testSolsticeDayDetection() {
+        // The Jun 2025 solstice was 21:42 on Jun 20 in Minneapolis.
+        let calendar = minneapolis.calendar
+        XCTAssertEqual(SolsticeInfo.solstice(onDayOf: date(2025, 6, 20, at: minneapolis), calendar: calendar)?.kind, .juneSolstice)
+        XCTAssertNil(SolsticeInfo.solstice(onDayOf: date(2025, 6, 21, at: minneapolis), calendar: calendar))
+        XCTAssertEqual(SolsticeInfo.solstice(onDayOf: date(2024, 12, 21, at: minneapolis), calendar: calendar)?.kind, .decemberSolstice)
+        XCTAssertNil(SolsticeInfo.solstice(onDayOf: date(2025, 3, 15, at: minneapolis), calendar: calendar))
     }
 
-    func testCumulativeChangeSeconds() {
-        let calendar = Calendar.current
-        var components = DateComponents()
-
-        // Winter solstice
-        components.year = 2024
-        components.month = 12
-        components.day = 21
-        let winterSolstice = calendar.date(from: components)!
-
-        // Two weeks later
-        components.year = 2025
-        components.month = 1
-        components.day = 4
-        let twoWeeksLater = calendar.date(from: components)!
-
-        guard let cumulativeSeconds = SolarCalculator.cumulativeDaylightChangeSeconds(
-            since: winterSolstice,
-            to: twoWeeksLater,
-            at: minneapolis
-        ) else {
-            XCTFail("Failed to calculate cumulative change in seconds")
-            return
-        }
-
-        // Should have gained some daylight after two weeks
-        XCTAssertGreaterThan(cumulativeSeconds, 0, "Should have gained daylight since winter solstice")
-
-        // Expect roughly 5-15 minutes of cumulative gain after 2 weeks
-        XCTAssertGreaterThan(cumulativeSeconds, 3 * 60, "Should have gained at least 3 minutes")
-        XCTAssertLessThan(cumulativeSeconds, 20 * 60, "Should have gained less than 20 minutes")
-
-        print("Cumulative change (Dec 21 - Jan 4): \(cumulativeSeconds) seconds (\(cumulativeSeconds / 60)m \(cumulativeSeconds % 60)s)")
+    func testSeasonNorthernHemisphere() {
+        let calendar = minneapolis.calendar
+        XCTAssertEqual(SolsticeInfo.season(for: date(2025, 1, 15, at: minneapolis), hemisphere: .northern, calendar: calendar), .gainingDaylight)
+        XCTAssertEqual(SolsticeInfo.season(for: date(2025, 7, 15, at: minneapolis), hemisphere: .northern, calendar: calendar), .losingDaylight)
+        // The solstice day itself starts the new season.
+        XCTAssertEqual(SolsticeInfo.season(for: date(2024, 12, 21, at: minneapolis), hemisphere: .northern, calendar: calendar), .gainingDaylight)
+        XCTAssertEqual(SolsticeInfo.season(for: date(2024, 12, 20, at: minneapolis), hemisphere: .northern, calendar: calendar), .losingDaylight)
     }
 
-    // MARK: - Velocity Tests
+    func testSouthernHemisphere() {
+        let january = DaylightSnapshot(date: date(2025, 1, 15, at: sydney), location: sydney)
+        XCTAssertFalse(january.isGainingDaylight)
+        XCTAssertLessThan(january.dailyChangeSeconds, 0)
+        XCTAssertLessThan(january.cumulativeChangeSeconds, 0)
+        XCTAssertEqual(january.recentSolstice.name(in: .southern), "summer solstice")
+        XCTAssertEqual(january.nextSolsticeName, "winter solstice")
+        XCTAssertEqual(january.nextEquinox.name(in: .southern), "fall equinox")
 
-    func testDaylightVelocity() {
-        let calendar = Calendar.current
-        var components = DateComponents()
-
-        // Test at spring equinox (peak velocity for gaining daylight)
-        components.year = 2025
-        components.month = 3
-        components.day = 20
-        let springEquinox = calendar.date(from: components)!
-
-        guard let equinoxVelocity = SolarCalculator.daylightVelocity(for: springEquinox, at: minneapolis) else {
-            XCTFail("Failed to calculate velocity at equinox")
-            return
-        }
-
-        // At equinox, velocity should be at maximum (around 2-3 minutes per day)
-        XCTAssertGreaterThan(abs(equinoxVelocity), 120, "Velocity at equinox should be > 2 min/day")
-
-        // Test at summer solstice (minimum velocity)
-        components.month = 6
-        components.day = 21
-        let summerSolstice = calendar.date(from: components)!
-
-        guard let solsticeVelocity = SolarCalculator.daylightVelocity(for: summerSolstice, at: minneapolis) else {
-            XCTFail("Failed to calculate velocity at solstice")
-            return
-        }
-
-        // At solstice, velocity should be near zero
-        XCTAssertLessThan(abs(solsticeVelocity), 60, "Velocity at solstice should be < 1 min/day")
-
-        print("Velocity at spring equinox: \(equinoxVelocity) seconds/day")
-        print("Velocity at summer solstice: \(solsticeVelocity) seconds/day")
+        let august = DaylightSnapshot(date: date(2025, 8, 15, at: sydney), location: sydney)
+        XCTAssertTrue(august.isGainingDaylight)
+        XCTAssertGreaterThan(august.cumulativeChangeSeconds, 0)
     }
 
-    // MARK: - SolsticeInfo Countdown Tests
+    // MARK: - Snapshot
 
-    func testDaysSinceSolstice() {
-        let calendar = Calendar.current
-        var components = DateComponents()
+    func testDaysSinceSolsticeCountsCalendarDays() {
+        // Dec 2026 solstice is 14:50 CST on Dec 21. The next morning is one day later,
+        // even though fewer than 24 hours have passed.
+        let morning = DaylightSnapshot(date: date(2026, 12, 22, hour: 8, at: minneapolis), location: minneapolis)
+        XCTAssertEqual(morning.daysSinceSolstice, 1)
 
-        // January 10, 2025 - should be ~20 days after winter solstice
-        components.year = 2025
-        components.month = 1
-        components.day = 10
-        let testDate = calendar.date(from: components)!
-
-        let solsticeInfo = SolsticeInfo(for: testDate)
-        let daysSince = solsticeInfo.daysSinceSolstice(from: testDate)
-
-        // Winter solstice 2024 is Dec 21, so Jan 10 is 20 days later
-        assertIntEqual(daysSince, 20, accuracy: 1, "Should be ~20 days since winter solstice")
-
-        print("Days since solstice (Jan 10): \(daysSince)")
+        let solsticeMorning = DaylightSnapshot(date: date(2026, 12, 21, hour: 8, at: minneapolis), location: minneapolis)
+        XCTAssertEqual(solsticeMorning.daysSinceSolstice, 0)
+        XCTAssertTrue(solsticeMorning.isSolsticeDay)
+        XCTAssertTrue(solsticeMorning.isGainingDaylight)
+        XCTAssertEqual(solsticeMorning.cumulativeChangeSeconds, 0)
     }
 
-    func testDaysUntilEquinox() {
-        let calendar = Calendar.current
-        var components = DateComponents()
-
-        // February 1, 2025 - should be ~47 days until spring equinox (Mar 20)
-        components.year = 2025
-        components.month = 2
-        components.day = 1
-        let testDate = calendar.date(from: components)!
-
-        let solsticeInfo = SolsticeInfo(for: testDate)
-
-        if let equinoxInfo = solsticeInfo.daysUntilEquinox(from: testDate) {
-            XCTAssertEqual(equinoxInfo.type, .spring, "Next equinox should be spring")
-            assertIntEqual(equinoxInfo.days, 47, accuracy: 2, "Should be ~47 days until spring equinox")
-
-            print("Days until \(equinoxInfo.type) equinox: \(equinoxInfo.days)")
-        } else {
-            XCTFail("Should calculate days until equinox")
-        }
+    func testCountdowns() {
+        let snapshot = DaylightSnapshot(date: date(2025, 2, 1, at: minneapolis), location: minneapolis)
+        XCTAssertEqual(snapshot.daysSinceSolstice, 42)
+        XCTAssertEqual(snapshot.nextEquinox.kind, .marchEquinox)
+        XCTAssertEqual(snapshot.daysUntilEquinox, 47)
+        XCTAssertEqual(snapshot.nextSolstice.kind, .juneSolstice)
+        XCTAssertEqual(snapshot.daysUntilSolstice, 139)
+        XCTAssertEqual(snapshot.solsticeLabel, "Dec 21")
     }
 
-    func testDaysUntilSolstice() {
-        let calendar = Calendar.current
-        var components = DateComponents()
+    func testPeakIsTheEquinoxOfTheCurrentHalfYear() {
+        // In late December the peak is the coming March equinox, not last March's.
+        let snapshot = DaylightSnapshot(date: date(2026, 12, 28, at: minneapolis), location: minneapolis)
+        XCTAssertEqual(snapshot.peakEquinox.kind, .marchEquinox)
+        XCTAssertEqual(minneapolis.calendar.component(.year, from: snapshot.peakEquinox.date), 2027)
+        XCTAssertGreaterThan(snapshot.peakVelocitySeconds, 150)
+        XCTAssertLessThan(snapshot.fractionOfPeakRate, 0.2)
 
-        // April 1, 2025 - should be ~81 days until summer solstice (Jun 21)
-        components.year = 2025
-        components.month = 4
-        components.day = 1
-        let testDate = calendar.date(from: components)!
-
-        let solsticeInfo = SolsticeInfo(for: testDate)
-
-        if let solsticeResult = solsticeInfo.daysUntilSolstice(from: testDate) {
-            XCTAssertEqual(solsticeResult.type, .summer, "Next solstice should be summer")
-            assertIntEqual(solsticeResult.days, 81, accuracy: 2, "Should be ~81 days until summer solstice")
-
-            print("Days until \(solsticeResult.type) solstice: \(solsticeResult.days)")
-        } else {
-            XCTFail("Should calculate days until solstice")
-        }
+        let autumn = DaylightSnapshot(date: date(2025, 8, 1, at: minneapolis), location: minneapolis)
+        XCTAssertEqual(autumn.peakEquinox.kind, .septemberEquinox)
     }
 
     func testProgressThroughHalfYear() {
-        let calendar = Calendar.current
-        var components = DateComponents()
+        let start = DaylightSnapshot(date: date(2024, 12, 25, at: minneapolis), location: minneapolis)
+        assertDoubleEqual(start.progress, 0.02, accuracy: 0.02, "Progress after winter solstice")
 
-        // Test shortly after winter solstice - progress should be near 0
-        // Use Dec 25 to be clearly in the "gaining daylight" period
-        components.year = 2024
-        components.month = 12
-        components.day = 25
-        let afterWinterSolstice = calendar.date(from: components)!
+        let middle = DaylightSnapshot(date: date(2025, 3, 20, at: minneapolis), location: minneapolis)
+        assertDoubleEqual(middle.progress, 0.49, accuracy: 0.03, "Progress at equinox")
 
-        let winterInfo = SolsticeInfo(for: afterWinterSolstice)
-        let winterProgress = winterInfo.progressThroughHalfYear(for: afterWinterSolstice)
-        assertDoubleEqual(winterProgress, 0.02, accuracy: 0.05, "Progress shortly after winter solstice should be ~2%")
-
-        // Test at spring equinox - progress should be ~50%
-        components.year = 2025
-        components.month = 3
-        components.day = 20
-        let springEquinox = calendar.date(from: components)!
-
-        let springInfo = SolsticeInfo(for: springEquinox)
-        let springProgress = springInfo.progressThroughHalfYear(for: springEquinox)
-        assertDoubleEqual(springProgress, 0.5, accuracy: 0.1, "Progress at spring equinox should be ~50%")
-
-        // Test near summer solstice - progress should be near 100%
-        // Use Jun 20 to be just before the solstice
-        components.month = 6
-        components.day = 20
-        let nearSummerSolstice = calendar.date(from: components)!
-
-        let summerInfo = SolsticeInfo(for: nearSummerSolstice)
-        let summerProgress = summerInfo.progressThroughHalfYear(for: nearSummerSolstice)
-        assertDoubleEqual(summerProgress, 0.99, accuracy: 0.05, "Progress near summer solstice should be ~99%")
-
-        print("Progress after winter solstice (Dec 25): \(Int(winterProgress * 100))%")
-        print("Progress at spring equinox: \(Int(springProgress * 100))%")
-        print("Progress near summer solstice (Jun 20): \(Int(summerProgress * 100))%")
+        let end = DaylightSnapshot(date: date(2025, 6, 19, at: minneapolis), location: minneapolis)
+        assertDoubleEqual(end.progress, 0.99, accuracy: 0.02, "Progress before summer solstice")
     }
 
-    // MARK: - Equinox Edge Case Tests
+    // MARK: - Notifications
 
-    func testEquinoxDaylight() {
-        // At equinox, day and night should be approximately equal (~12 hours)
-        let calendar = Calendar.current
-        var components = DateComponents()
-        components.year = 2025
-        components.month = 3
-        components.day = 20
-        let springEquinox = calendar.date(from: components)!
+    let defaultSettings = NotificationSettings(notifyAtSunrise: true, customHour: 7, customMinute: 0,
+                                               showDailyChange: true, showChangeSinceSolstice: true,
+                                               pauseWhileLosingDaylight: false)
 
-        guard let daylight = SolarCalculator.calculateDaylight(for: springEquinox, at: minneapolis) else {
-            XCTFail("Failed to calculate equinox daylight")
-            return
-        }
-
-        // Expected: ~12 hours (720 minutes), allow 15 minute tolerance
-        let expectedMinutes = 720
-        assertIntEqual(daylight.daylightMinutes, expectedMinutes, accuracy: 15,
-                      "Equinox daylight should be approximately 12 hours")
-
-        print("Spring Equinox (Mar 20, 2025):")
-        print("  Duration: \(daylight.daylightMinutes) minutes (\(daylight.formattedDuration))")
+    func testPlanSchedulesSixtyFourDays() {
+        let now = date(2025, 1, 10, hour: 9, at: minneapolis)
+        let plan = NotificationPlanner.plan(from: now, location: minneapolis, settings: defaultSettings)
+        XCTAssertEqual(plan.count, NotificationPlanner.maxNotifications)
+        XCTAssertTrue(plan.allSatisfy { $0.fireDate > now })
+        // 9am is after sunrise, so the first notification is tomorrow's sunrise.
+        XCTAssertEqual(minneapolis.calendar.component(.day, from: plan[0].fireDate), 11)
+        XCTAssertTrue(plan[0].body.contains("today | +"))
+        XCTAssertTrue(plan[0].body.hasSuffix("since Dec 21"))
     }
 
-    // MARK: - Recent History Tests
+    func testPlanPausesWhileLosingDaylight() {
+        var settings = defaultSettings
+        settings.pauseWhileLosingDaylight = true
+        let now = date(2025, 6, 1, at: minneapolis)
+        let plan = NotificationPlanner.plan(from: now, location: minneapolis, settings: settings)
+        let calendar = minneapolis.calendar
 
-    func testRecentHistory() {
-        let calendar = Calendar.current
-        var components = DateComponents()
-        components.year = 2025
-        components.month = 1
-        components.day = 15
-        let testDate = calendar.date(from: components)!
-
-        let history = SolarCalculator.recentHistory(days: 7, endingOn: testDate, at: minneapolis)
-
-        // Should have 7 days of history
-        XCTAssertEqual(history.count, 7, "Should have 7 days of history")
-
-        // All changes should be positive (gaining daylight in January)
-        for entry in history {
-            XCTAssertGreaterThanOrEqual(entry.changeSeconds, 0,
-                                        "Should be gaining daylight each day in January")
-        }
-
-        // Most recent entry should be the test date
-        if let mostRecent = history.last {
-            let mostRecentDay = calendar.component(.day, from: mostRecent.date)
-            XCTAssertEqual(mostRecentDay, 15, "Most recent entry should be Jan 15")
-        }
-
-        print("Recent history (7 days ending Jan 15):")
-        for entry in history {
-            let day = calendar.component(.day, from: entry.date)
-            print("  Jan \(day): +\(entry.changeSeconds) seconds")
-        }
+        // June 1–19, the solstice greeting on June 20, then nothing until December 21.
+        let solsticeGreeting = plan.first { $0.body.contains("Summer Solstice") }
+        XCTAssertNotNil(solsticeGreeting)
+        XCTAssertFalse(plan.contains { calendar.component(.month, from: $0.fireDate) == 8 })
+        let firstAfterPause = plan.first { $0.fireDate > solsticeGreeting!.fireDate }!
+        XCTAssertEqual(calendar.dateComponents([.month, .day], from: firstAfterPause.fireDate), DateComponents(month: 12, day: 21))
+        XCTAssertTrue(firstAfterPause.body.contains("Winter Solstice"))
     }
 
-    // MARK: - Different Latitude Tests
+    func testPlanEndsNearThePole() {
+        // The sun is up or down for months at a time; scheduling must still finish.
+        let pole = SavedLocation(latitude: 89.5, longitude: 0, name: "", timeZoneIdentifier: "UTC", isManual: true)
+        // Only the few days around the equinoxes have a sunrise at all.
+        let plan = NotificationPlanner.plan(from: date(2025, 1, 1, at: pole), location: pole, settings: defaultSettings)
+        XCTAssertLessThan(plan.count, 20)
+    }
 
-    func testEquatorDaylight() {
-        // At the equator, daylight should be ~12 hours year-round
-        let equator = CLLocationCoordinate2D(latitude: 0.0, longitude: 0.0)
-        let calendar = Calendar.current
-        var components = DateComponents()
+    func testPlanUsesCustomTime() {
+        var settings = defaultSettings
+        settings.notifyAtSunrise = false
+        settings.customHour = 7
+        settings.customMinute = 30
+        let plan = NotificationPlanner.plan(from: date(2025, 1, 10, hour: 6, at: minneapolis), location: minneapolis,
+                                            settings: settings, deviceCalendar: minneapolis.calendar)
+        let time = localTime(plan[0].fireDate, minneapolis)
+        XCTAssertEqual(time.hour, 7)
+        XCTAssertEqual(time.minute, 30)
+        XCTAssertEqual(minneapolis.calendar.component(.day, from: plan[0].fireDate), 10)
+    }
 
-        // Test winter solstice
-        components.year = 2024
-        components.month = 12
-        components.day = 21
-        let winterSolstice = calendar.date(from: components)!
+    func testMessageContent() throws {
+        let snapshot = DaylightSnapshot(date: date(2025, 2, 1, at: minneapolis), location: minneapolis)
+        var settings = defaultSettings
+        settings.showChangeSinceSolstice = false
+        let daily = try XCTUnwrap(NotificationPlanner.message(for: snapshot, settings: settings))
+        XCTAssertEqual(daily.title, "☀️ Daylight Update")
+        XCTAssertTrue(daily.body.hasPrefix("+2m"))
+        XCTAssertFalse(daily.body.contains("since"))
 
-        guard let winterDaylight = SolarCalculator.calculateDaylight(for: winterSolstice, at: equator) else {
-            XCTFail("Failed to calculate equator winter daylight")
-            return
-        }
+        settings.showDailyChange = false
+        XCTAssertNil(NotificationPlanner.message(for: snapshot, settings: settings))
+    }
 
-        // Test summer solstice
-        components.year = 2025
-        components.month = 6
-        components.day = 21
-        let summerSolstice = calendar.date(from: components)!
+    func testSouthernSolsticeGreeting() throws {
+        // The June solstice is the winter solstice in Sydney.
+        let snapshot = DaylightSnapshot(date: date(2025, 6, 21, at: sydney), location: sydney)
+        XCTAssertTrue(snapshot.isSolsticeDay)
+        let message = try XCTUnwrap(NotificationPlanner.message(for: snapshot, settings: defaultSettings))
+        XCTAssertTrue(message.body.contains("Winter Solstice"))
+    }
 
-        guard let summerDaylight = SolarCalculator.calculateDaylight(for: summerSolstice, at: equator) else {
-            XCTFail("Failed to calculate equator summer daylight")
-            return
-        }
+    // MARK: - Formatting
 
-        // Both should be ~12 hours
-        assertIntEqual(winterDaylight.daylightMinutes, 720, accuracy: 15,
-                      "Equator winter daylight should be ~12 hours")
-        assertIntEqual(summerDaylight.daylightMinutes, 720, accuracy: 15,
-                      "Equator summer daylight should be ~12 hours")
+    func testDurationFormat() {
+        XCTAssertEqual(DurationFormat.hms(3723), "1h 2m 3s")
+        XCTAssertEqual(DurationFormat.hms(-125, signed: true), "-2m 5s")
+        XCTAssertEqual(DurationFormat.hms(7, signed: true), "+7s")
+        XCTAssertEqual(DurationFormat.compact(3723, signed: true), "+1h 2m")
+        XCTAssertEqual(DurationFormat.compact(125), "2m 5s")
+        XCTAssertEqual(DurationFormat.hoursMinutes(8 * 3600 + 46 * 60 + 59), "8HR 46MIN")
+        XCTAssertEqual(DurationFormat.hoursMinutes(46 * 60), "46MIN")
+    }
 
-        // Difference between seasons should be minimal
-        let difference = abs(winterDaylight.daylightMinutes - summerDaylight.daylightMinutes)
-        XCTAssertLessThan(difference, 10, "Equator daylight should vary minimally between seasons")
+    // MARK: - Location storage
 
-        print("Equator winter daylight: \(winterDaylight.daylightMinutes) minutes")
-        print("Equator summer daylight: \(summerDaylight.daylightMinutes) minutes")
+    func testLocationStoreMigratesLegacyKeys() throws {
+        let shared = try XCTUnwrap(UserDefaults(suiteName: "test.shared.\(UUID())"))
+        let legacy = try XCTUnwrap(UserDefaults(suiteName: "test.legacy.\(UUID())"))
+        legacy.set(44.9778, forKey: "savedLatitude")
+        legacy.set(-93.265, forKey: "savedLongitude")
+        legacy.set("Minneapolis, MN", forKey: "savedLocationName")
+        legacy.set(true, forKey: "isManualLocation")
+
+        let migrated = try XCTUnwrap(LocationStore.load(from: shared, legacyDefaults: legacy))
+        XCTAssertEqual(migrated.name, "Minneapolis, MN")
+        XCTAssertEqual(migrated.latitude, 44.9778)
+        XCTAssertTrue(migrated.isManual)
+        XCTAssertNil(migrated.timeZoneIdentifier)
+        XCTAssertNil(legacy.object(forKey: "savedLatitude"), "Legacy keys are removed after migration")
+
+        // Loads the migrated value from the shared store afterwards.
+        XCTAssertEqual(LocationStore.load(from: shared, legacyDefaults: legacy), migrated)
+
+        LocationStore.save(tokyo, to: shared, legacyDefaults: legacy)
+        XCTAssertEqual(LocationStore.load(from: shared, legacyDefaults: legacy), tokyo)
+
+        LocationStore.clear(from: shared, legacyDefaults: legacy)
+        XCTAssertNil(LocationStore.load(from: shared, legacyDefaults: legacy))
     }
 }
 
-// Helper for approximate equality
+// MARK: - Helpers
+
 extension XCTestCase {
-    func assertIntEqual(_ actual: Int, _ expected: Int, accuracy: Int, _ message: String) {
+    func assertIntEqual(_ actual: Int, _ expected: Int, accuracy: Int, _ message: String,
+                        file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(abs(actual - expected) <= accuracy,
-                     "\(message) - Expected \(expected) ± \(accuracy), got \(actual)")
+                      "\(message) - Expected \(expected) ± \(accuracy), got \(actual)", file: file, line: line)
     }
 
-    func assertDoubleEqual(_ actual: Double, _ expected: Double, accuracy: Double, _ message: String) {
+    func assertDoubleEqual(_ actual: Double, _ expected: Double, accuracy: Double, _ message: String,
+                           file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertTrue(abs(actual - expected) <= accuracy,
-                     "\(message) - Expected \(expected) ± \(accuracy), got \(actual)")
+                      "\(message) - Expected \(expected) ± \(accuracy), got \(actual)", file: file, line: line)
     }
 }

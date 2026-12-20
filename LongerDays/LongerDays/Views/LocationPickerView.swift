@@ -1,15 +1,17 @@
 import SwiftUI
-import CoreLocation
 
 struct LocationPickerView: View {
     @EnvironmentObject var locationManager: LocationManager
     @Environment(\.dismiss) var dismiss
 
     @State private var manualAddress = ""
-    @State private var showError = false
+
+    private var isUsingCurrentLocation: Bool {
+        locationManager.location.map { !$0.isManual } ?? false
+    }
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             Form {
                 // Current Location Option
                 Section {
@@ -25,9 +27,9 @@ struct LocationPickerView: View {
 
                             Spacer()
 
-                            if locationManager.isLoading && !locationManager.isManualLocation {
+                            if locationManager.isLoading && manualAddress.isEmpty {
                                 ProgressView()
-                            } else if locationManager.hasLocation && !locationManager.isManualLocation {
+                            } else if isUsingCurrentLocation {
                                 Image(systemName: "checkmark")
                                     .foregroundColor(.green)
                             }
@@ -73,16 +75,16 @@ struct LocationPickerView: View {
                 }
 
                 // Current Location Display
-                if locationManager.hasLocation {
+                if let location = locationManager.location {
                     Section {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack {
-                                Text(locationManager.locationName)
+                                Text(location.displayName)
                                     .font(.headline)
 
                                 Spacer()
 
-                                if locationManager.isManualLocation {
+                                if location.isManual {
                                     Text("Manual")
                                         .font(.caption)
                                         .foregroundColor(.secondary)
@@ -93,11 +95,9 @@ struct LocationPickerView: View {
                                 }
                             }
 
-                            if let location = locationManager.currentLocation {
-                                Text("Coordinates: \(String(format: "%.4f°, %.4f°", location.latitude, location.longitude))")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
+                            Text("Coordinates: \(location.formattedCoordinates)")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
                         }
                     } header: {
                         Text("Selected Location")

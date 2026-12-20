@@ -9,8 +9,6 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>fetch</string>
-		<string>processing</string>
-		<string>bluetooth-central</string>
 	</array>
 </dict>
 </plist>

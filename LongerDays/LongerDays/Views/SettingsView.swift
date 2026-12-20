@@ -1,17 +1,15 @@
 import SwiftUI
-import CoreLocation
 
 struct SettingsView: View {
     @EnvironmentObject var locationManager: LocationManager
     @EnvironmentObject var userPreferences: UserPreferences
+    @EnvironmentObject var notificationManager: NotificationManager
     @Environment(\.dismiss) var dismiss
 
-    @StateObject private var notificationManager = NotificationManager()
     @State private var showLocationPicker = false
-    @State private var previewMessage = ""
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             Form {
                 // Location Section
                 Section {
@@ -50,14 +48,7 @@ struct SettingsView: View {
                 // Notification Content Section
                 Section {
                     Toggle("Show daily change", isOn: $userPreferences.showDailyChange)
-                        .onChange(of: userPreferences.showDailyChange) { _, newValue in
-                            validateContentToggles(showDaily: newValue, showCumulative: userPreferences.showChangeSinceSolstice)
-                        }
-
                     Toggle("Show change since solstice", isOn: $userPreferences.showChangeSinceSolstice)
-                        .onChange(of: userPreferences.showChangeSinceSolstice) { _, newValue in
-                            validateContentToggles(showDaily: userPreferences.showDailyChange, showCumulative: newValue)
-                        }
                 } header: {
                     Text("Notification Content")
                 } footer: {
@@ -70,13 +61,13 @@ struct SettingsView: View {
                 } header: {
                     Text("Summer Mode")
                 } footer: {
-                    Text("Notifications will pause after June 21 and resume automatically at the winter solstice.")
+                    Text("Notifications pause after the summer solstice, while days are getting shorter, and resume automatically at the winter solstice.")
                 }
 
                 // Preview Section
-                if locationManager.hasLocation {
+                if let location = locationManager.location {
                     Section {
-                        Text(previewMessage)
+                        Text(notificationManager.previewMessage(settings: userPreferences.notificationSettings, location: location))
                             .font(.callout)
                             .foregroundColor(.secondary)
                     } header: {
@@ -97,26 +88,6 @@ struct SettingsView: View {
                 LocationPickerView()
                     .environmentObject(locationManager)
             }
-            .onAppear {
-                updatePreview()
-                scheduleNotification()
-            }
-            .onChange(of: locationManager.locationName) { _, _ in
-                updatePreview()
-                scheduleNotification()
-            }
-            .onChange(of: userPreferences.showDailyChange) { _, _ in
-                updatePreview()
-            }
-            .onChange(of: userPreferences.showChangeSinceSolstice) { _, _ in
-                updatePreview()
-            }
-            .onChange(of: userPreferences.notifyAtSunrise) { _, _ in
-                scheduleNotification()
-            }
-            .onChange(of: userPreferences.customNotificationTime) { _, _ in
-                scheduleNotification()
-            }
         }
     }
 
@@ -125,15 +96,13 @@ struct SettingsView: View {
     private var locationRow: some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
-                if locationManager.hasLocation {
-                    Text(locationManager.locationName.isEmpty ? "Location Set" : locationManager.locationName)
+                if let location = locationManager.location {
+                    Text(location.displayName)
                         .font(.body)
 
-                    if let location = locationManager.currentLocation {
-                        Text(String(format: "%.4f°, %.4f°", location.latitude, location.longitude))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
+                    Text(location.formattedCoordinates)
+                        .font(.caption)
+                        .foregroundColor(.secondary)
                 } else {
                     Text("No location set")
                         .foregroundColor(.secondary)
@@ -151,44 +120,11 @@ struct SettingsView: View {
             }
         }
     }
-
-    // MARK: - Methods
-
-    private func validateContentToggles(showDaily: Bool, showCumulative: Bool) {
-        if !showDaily && !showCumulative {
-            if !userPreferences.showDailyChange {
-                userPreferences.showDailyChange = true
-            } else {
-                userPreferences.showChangeSinceSolstice = true
-            }
-        }
-    }
-
-    private func updatePreview() {
-        guard let location = locationManager.currentLocation else {
-            previewMessage = "Set your location to see a preview."
-            return
-        }
-
-        previewMessage = notificationManager.generatePreviewMessage(
-            for: Date(),
-            at: location,
-            preferences: userPreferences
-        )
-    }
-
-    private func scheduleNotification() {
-        Task {
-            await notificationManager.scheduleNextNotification(
-                preferences: userPreferences,
-                location: locationManager.currentLocation
-            )
-        }
-    }
 }
 
 #Preview {
     SettingsView()
         .environmentObject(LocationManager())
         .environmentObject(UserPreferences())
+        .environmentObject(NotificationManager())
 }

@@ -61,14 +61,22 @@ Set your location for accurate sunrise/sunset calculations. The app uses your co
 - At least one option must be enabled
 
 ### Summer Mode
-- **Pause after summer solstice** - When enabled, notifications will automatically pause after June 21 and resume at the winter solstice (December 21)
+- **Pause after summer solstice** - When enabled, notifications pause while days are getting shorter and resume automatically at the winter solstice. The solstices follow your hemisphere (in the southern hemisphere the winter solstice is in June).
 
 ## Technical Details
 
 - **Platform**: iOS 17.0+
 - **Language**: Swift / SwiftUI
-- **Solar Calculations**: Based on NOAA solar position algorithm
-- **Location Services**: CoreLocation for coordinate-based calculations
+- **Solar Calculations**: Based on NOAA solar position algorithm; solstice and equinox dates from Meeus, *Astronomical Algorithms*
+- **Location Services**: CoreLocation for coordinates, place names and the location's time zone. Times are calculated and shown in the location's own time zone, so a city entered manually shows its local sunrise and sunset.
+- **Hemispheres**: Seasons, solstice names and "gaining/losing" all follow the location's hemisphere
+
+## Project Structure
+
+- `LongerDays/Shared/` – Code used by both the app and the widget: solar calculations, solstice dates, the `DaylightSnapshot` that computes everything shown for a day, notification planning, the saved location (stored in the App Group) and the theme
+- `LongerDays/LongerDays/` – The app: views, location and notification services, preferences
+- `LongerDays/LongerDaysWidget/` – Home Screen widgets, which compute fresh values from the saved location
+- `LongerDays/LongerDaysTests/` – Unit tests for the shared code
 
 ## Privacy
 
@@ -81,9 +89,10 @@ Set your location for accurate sunrise/sunset calculations. The app uses your co
 1. Open `LongerDays.xcodeproj` in Xcode
 2. Select your target device or simulator
 3. Build and run (⌘R)
+4. Run the tests with ⌘U
 
 ## Requirements
 
-- Xcode 15.0+
+- Xcode 16.0+ (the project uses folder-synchronized groups)
 - iOS 17.0+
 - Swift 5.9+

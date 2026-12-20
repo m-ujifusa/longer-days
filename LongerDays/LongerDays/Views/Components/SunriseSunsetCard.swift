@@ -1,24 +1,16 @@
 import SwiftUI
 
 struct SunriseSunsetCard: View {
-    let sunrise: Date
-    let sunset: Date
-    let firstLight: Date?
-    let lastLight: Date?
-    let daylightDuration: TimeInterval
+    let daylight: SolarCalculator.DaylightInfo
     let currentTime: Date
 
-    private let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "h:mm"
-        return formatter
-    }()
+    /// The location's time zone, set by `MainView`.
+    @Environment(\.timeZone) private var timeZone
 
-    private let periodFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "a"
-        return formatter
-    }()
+    private var sunrise: Date { daylight.sunrise }
+    private var sunset: Date { daylight.sunset }
+    private var firstLight: Date? { daylight.civilDawn }
+    private var lastLight: Date? { daylight.civilDusk }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -90,10 +82,10 @@ struct SunriseSunsetCard: View {
             Spacer()
 
             HStack(spacing: 2) {
-                Text(timeFormatter.string(from: time))
+                Text(DateText.string(time, format: "h:mm", timeZone: timeZone))
                     .font(.body)
                     .foregroundColor(Theme.secondaryText)
-                Text(periodFormatter.string(from: time).uppercased())
+                Text(DateText.string(time, format: "a", timeZone: timeZone))
                     .font(.caption)
                     .foregroundColor(Theme.secondaryText)
             }
@@ -119,53 +111,35 @@ struct SunriseSunsetCard: View {
     // MARK: - Computed Properties
 
     private var formattedCurrentTime: String {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "h:mma"
-        return formatter.string(from: currentTime).uppercased()
+        DateText.string(currentTime, format: "h:mma", timeZone: timeZone)
     }
 
     private var remainingDaylightText: String {
         if currentTime < sunrise {
             let remaining = sunrise.timeIntervalSince(currentTime)
-            return "Sunrise in \(formatDuration(remaining))"
+            return "Sunrise in \(DurationFormat.hoursMinutes(remaining))"
         } else if currentTime > sunset {
             return "Sun has set"
         } else {
             let remaining = sunset.timeIntervalSince(currentTime)
-            return "Daylight remaining: \(formatDuration(remaining))"
+            return "Daylight remaining: \(DurationFormat.hoursMinutes(remaining))"
         }
     }
 
     private var formattedDaylightDuration: String {
-        formatDuration(daylightDuration)
-    }
-
-    private func formatDuration(_ interval: TimeInterval) -> String {
-        let hours = Int(interval) / 3600
-        let minutes = (Int(interval) % 3600) / 60
-
-        if hours > 0 {
-            return "\(hours)HR \(minutes)MIN"
-        } else {
-            return "\(minutes)MIN"
-        }
+        DurationFormat.hoursMinutes(daylight.daylightDuration)
     }
 }
 
 #Preview {
-    ZStack {
+    let snapshot = DaylightSnapshot.preview(month: 1, day: 15)
+    return ZStack {
         Theme.background.ignoresSafeArea()
 
         ScrollView {
-            SunriseSunsetCard(
-                sunrise: Calendar.current.date(bySettingHour: 7, minute: 51, second: 0, of: Date())!,
-                sunset: Calendar.current.date(bySettingHour: 16, minute: 49, second: 0, of: Date())!,
-                firstLight: Calendar.current.date(bySettingHour: 7, minute: 17, second: 0, of: Date())!,
-                lastLight: Calendar.current.date(bySettingHour: 17, minute: 22, second: 0, of: Date())!,
-                daylightDuration: 8 * 3600 + 58 * 60,
-                currentTime: Date()
-            )
-            .padding()
+            SunriseSunsetCard(daylight: snapshot.daylight!, currentTime: snapshot.date)
+                .padding()
         }
     }
+    .environment(\.timeZone, snapshot.location.timeZone)
 }

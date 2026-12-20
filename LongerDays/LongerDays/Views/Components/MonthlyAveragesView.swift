@@ -1,8 +1,7 @@
 import SwiftUI
-import CoreLocation
 
 struct MonthlyAveragesView: View {
-    let location: CLLocationCoordinate2D
+    let location: SavedLocation
     @State private var monthlyData: [MonthData] = []
     @State private var longestDaylight: (duration: TimeInterval, date: String)?
 
@@ -14,12 +13,6 @@ struct MonthlyAveragesView: View {
         let daylightDuration: TimeInterval
     }
 
-    private let timeFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "h:mma"
-        return formatter
-    }()
-
     var body: some View {
         VStack(spacing: 0) {
             // Header
@@ -29,7 +22,7 @@ struct MonthlyAveragesView: View {
                     .foregroundColor(Theme.primaryText)
 
                 if let longest = longestDaylight {
-                    Text("Longest daylight: \(formatDuration(longest.duration)) \(longest.date)")
+                    Text("Longest daylight: \(DurationFormat.hoursMinutes(longest.duration)) on \(longest.date)")
                         .font(.subheadline)
                         .foregroundColor(Theme.secondaryText)
                 }
@@ -51,7 +44,7 @@ struct MonthlyAveragesView: View {
         }
         .background(Theme.cardBackground)
         .cornerRadius(16)
-        .onAppear {
+        .task(id: location) {
             calculateMonthlyData()
         }
     }
@@ -65,7 +58,7 @@ struct MonthlyAveragesView: View {
                 .foregroundColor(Theme.primaryText)
                 .frame(width: 40, alignment: .leading)
 
-            Text(timeFormatter.string(from: data.sunrise).uppercased())
+            Text(timeText(data.sunrise))
                 .font(.caption)
                 .foregroundColor(Theme.secondaryText)
                 .frame(width: 65, alignment: .trailing)
@@ -82,7 +75,7 @@ struct MonthlyAveragesView: View {
             }
             .frame(height: 4)
 
-            Text(timeFormatter.string(from: data.sunset).uppercased())
+            Text(timeText(data.sunset))
                 .font(.caption)
                 .foregroundColor(Theme.secondaryText)
                 .frame(width: 65, alignment: .leading)
@@ -92,44 +85,32 @@ struct MonthlyAveragesView: View {
 
     // MARK: - Calculations
 
+    private func timeText(_ date: Date) -> String {
+        DateText.string(date, format: "h:mma", timeZone: location.timeZone)
+    }
+
     private func calculateMonthlyData() {
-        let calendar = Calendar.current
-        let currentYear = calendar.component(.year, from: Date())
+        let calendar = location.calendar
+        let year = calendar.component(.year, from: Date())
         let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
-        var data: [MonthData] = []
-        var maxDaylight: TimeInterval = 0
-        var maxDaylightDate = ""
-
-        for (index, monthName) in months.enumerated() {
-            // Get the 15th of each month (middle of month for average)
-            var components = DateComponents()
-            components.year = currentYear
-            components.month = index + 1
-            components.day = 15
-
-            guard let date = calendar.date(from: components),
-                  let daylightInfo = SolarCalculator.calculateDaylight(for: date, at: location) else {
-                continue
-            }
-
-            data.append(MonthData(
-                month: monthName,
-                sunrise: daylightInfo.sunrise,
-                sunset: daylightInfo.sunset,
-                daylightDuration: daylightInfo.daylightDuration
-            ))
-
-            // Track longest daylight
-            if daylightInfo.daylightDuration > maxDaylight {
-                maxDaylight = daylightInfo.daylightDuration
-                // Summer solstice is around June 21
-                maxDaylightDate = "Jun 21"
-            }
+        // The 15th of each month stands in for the month's average.
+        monthlyData = months.enumerated().compactMap { index, name in
+            guard let date = calendar.date(from: DateComponents(year: year, month: index + 1, day: 15, hour: 12)),
+                  let info = daylight(on: date) else { return nil }
+            return MonthData(month: name, sunrise: info.sunrise, sunset: info.sunset, daylightDuration: info.daylightDuration)
         }
 
-        monthlyData = data
-        longestDaylight = (maxDaylight, maxDaylightDate)
+        // The longest day is one of this year's solstices, depending on hemisphere.
+        longestDaylight = SolsticeInfo.events(for: year)
+            .filter { $0.kind.isSolstice }
+            .compactMap { event in daylight(on: event.date).map { (event.date, $0.daylightDuration) } }
+            .max { $0.1 < $1.1 }
+            .map { (duration: $0.1, date: DateText.string($0.0, format: "MMM d", timeZone: location.timeZone)) }
+    }
+
+    private func daylight(on date: Date) -> SolarCalculator.DaylightInfo? {
+        SolarCalculator.calculateDaylight(for: date, at: location.coordinate, timeZone: location.timeZone)
     }
 
     private func calculateBarWidth(duration: TimeInterval, maxWidth: CGFloat) -> CGFloat {
@@ -150,12 +131,6 @@ struct MonthlyAveragesView: View {
 
         return maxWidth * barFraction
     }
-
-    private func formatDuration(_ interval: TimeInterval) -> String {
-        let hours = Int(interval) / 3600
-        let minutes = (Int(interval) % 3600) / 60
-        return "\(hours)HR \(minutes)MIN"
-    }
 }
 
 #Preview {
@@ -163,10 +138,8 @@ struct MonthlyAveragesView: View {
         Theme.background.ignoresSafeArea()
 
         ScrollView {
-            MonthlyAveragesView(
-                location: CLLocationCoordinate2D(latitude: 47.6062, longitude: -122.3321)  // Seattle
-            )
-            .padding()
+            MonthlyAveragesView(location: .sample)
+                .padding()
         }
     }
 }

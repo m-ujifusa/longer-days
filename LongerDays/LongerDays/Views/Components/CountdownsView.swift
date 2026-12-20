@@ -1,37 +1,28 @@
 import SwiftUI
 
 struct CountdownsView: View {
-    let daysSinceSolstice: Int
-    let daysUntilEquinox: Int?
-    let daysUntilNextSolstice: Int?
-    let isGainingDaylight: Bool
-    let recentSolsticeType: SolsticeInfo.SolsticeType
-    let nextEquinoxType: SolsticeInfo.EquinoxType?
-    let nextSolsticeType: SolsticeInfo.SolsticeType?
+    let snapshot: DaylightSnapshot
 
     var body: some View {
+        let hemisphere = snapshot.hemisphere
         VStack(spacing: 12) {
             countdownRow(
-                value: daysSinceSolstice,
-                label: "days since \(solsticeLabel(recentSolsticeType))",
+                value: snapshot.daysSinceSolstice,
+                label: "days since \(snapshot.recentSolstice.name(in: hemisphere))",
                 isSince: true
             )
 
-            if let equinoxDays = daysUntilEquinox, let equinoxType = nextEquinoxType {
-                countdownRow(
-                    value: equinoxDays,
-                    label: "days to \(equinoxLabel(equinoxType))",
-                    isSince: false
-                )
-            }
+            countdownRow(
+                value: snapshot.daysUntilEquinox,
+                label: "days to \(snapshot.nextEquinox.name(in: hemisphere))",
+                isSince: false
+            )
 
-            if let solsticeDays = daysUntilNextSolstice, let solsticeType = nextSolsticeType {
-                countdownRow(
-                    value: solsticeDays,
-                    label: "days to \(solsticeLabel(solsticeType))",
-                    isSince: false
-                )
-            }
+            countdownRow(
+                value: snapshot.daysUntilSolstice,
+                label: "days to \(snapshot.nextSolstice.name(in: hemisphere))",
+                isSince: false
+            )
         }
         .padding(20)
         .background(Theme.cardBackground)
@@ -52,24 +43,6 @@ struct CountdownsView: View {
             Spacer()
         }
     }
-
-    private func solsticeLabel(_ type: SolsticeInfo.SolsticeType) -> String {
-        switch type {
-        case .winter:
-            return "winter solstice"
-        case .summer:
-            return "summer solstice"
-        }
-    }
-
-    private func equinoxLabel(_ type: SolsticeInfo.EquinoxType) -> String {
-        switch type {
-        case .spring:
-            return "spring equinox"
-        case .fall:
-            return "fall equinox"
-        }
-    }
 }
 
 #Preview {
@@ -77,27 +50,8 @@ struct CountdownsView: View {
         Theme.background.ignoresSafeArea()
 
         VStack(spacing: 20) {
-            // Winter to summer (gaining daylight)
-            CountdownsView(
-                daysSinceSolstice: 23,
-                daysUntilEquinox: 54,
-                daysUntilNextSolstice: 147,
-                isGainingDaylight: true,
-                recentSolsticeType: .winter,
-                nextEquinoxType: .spring,
-                nextSolsticeType: .summer
-            )
-
-            // Summer to winter (losing daylight)
-            CountdownsView(
-                daysSinceSolstice: 45,
-                daysUntilEquinox: 32,
-                daysUntilNextSolstice: 120,
-                isGainingDaylight: false,
-                recentSolsticeType: .summer,
-                nextEquinoxType: .fall,
-                nextSolsticeType: .winter
-            )
+            CountdownsView(snapshot: .preview(month: 1, day: 13))
+            CountdownsView(snapshot: .preview(month: 8, day: 5))
         }
         .padding()
     }

@@ -1,233 +1,87 @@
 import Foundation
 import UserNotifications
-import CoreLocation
 
-class NotificationManager: ObservableObject {
-    private let notificationCenter = UNUserNotificationCenter.current()
-    private let daylightDataManager = DaylightDataManager()
+/// Schedules the daily daylight notifications. One instance is shared by the
+/// whole app through the environment.
+@MainActor
+final class NotificationManager: ObservableObject {
+    private nonisolated static let identifierPrefix = "dailyDaylightNotification"
 
-    private let notificationIdentifierPrefix = "dailyDaylightNotification"
-    private let maxNotificationsToSchedule = 64 // iOS limit
-
-    @Published var isAuthorized: Bool = false
-    @Published var lastScheduledDate: Date?
-
-    init() {
-        checkAuthorizationStatus()
-    }
+    @Published private(set) var isAuthorized = false
+    @Published private(set) var nextNotificationDate: Date?
 
     // MARK: - Authorization
 
-    func checkAuthorizationStatus() {
-        notificationCenter.getNotificationSettings { [weak self] settings in
-            DispatchQueue.main.async {
-                self?.isAuthorized = settings.authorizationStatus == .authorized
-            }
-        }
-    }
-
+    @discardableResult
     func requestAuthorization() async -> Bool {
-        do {
-            let granted = try await notificationCenter.requestAuthorization(options: [.alert, .sound, .badge])
-            await MainActor.run {
-                isAuthorized = granted
-            }
-            return granted
-        } catch {
-            return false
-        }
+        let center = UNUserNotificationCenter.current()
+        let granted = (try? await center.requestAuthorization(options: [.alert, .sound, .badge])) ?? false
+        isAuthorized = granted
+        return granted
     }
 
-    // MARK: - Notification Scheduling
+    // MARK: - Scheduling
 
-    func scheduleNextNotification(preferences: UserPreferences, location: CLLocationCoordinate2D?) async {
-        guard let location = location else { return }
+    /// Replaces every pending daylight notification with a fresh plan.
+    func reschedule(settings: NotificationSettings, location: SavedLocation?) async {
+        nextNotificationDate = await Self.schedule(settings: settings, location: location)
+    }
 
-        // Cancel any existing notifications with our prefix
-        let pendingRequests = await notificationCenter.pendingNotificationRequests()
-        let idsToRemove = pendingRequests
-            .filter { $0.identifier.hasPrefix(notificationIdentifierPrefix) }
-            .map { $0.identifier }
-        notificationCenter.removePendingNotificationRequests(withIdentifiers: idsToRemove)
+    /// Replaces pending notifications and returns the first new fire date.
+    /// Static so background refresh can call it without the app's UI objects.
+    nonisolated static func schedule(settings: NotificationSettings, location: SavedLocation?) async -> Date? {
+        let center = UNUserNotificationCenter.current()
+        let pending = await center.pendingNotificationRequests()
+        center.removePendingNotificationRequests(
+            withIdentifiers: pending.map(\.identifier).filter { $0.hasPrefix(identifierPrefix) }
+        )
 
-        let now = Date()
-        let calendar = Calendar.current
+        guard let location else { return nil }
 
-        var firstScheduledDate: Date?
-        var scheduledCount = 0
+        let plan = NotificationPlanner.plan(from: Date(), location: location, settings: settings)
+        var firstScheduled: Date?
 
-        // Schedule notifications starting from today, up to iOS limit
-        for dayOffset in 0... {
-            // Stop if we've scheduled the maximum allowed
-            guard scheduledCount < maxNotificationsToSchedule else { break }
+        for (index, item) in plan.enumerated() {
+            let content = UNMutableNotificationContent()
+            content.title = item.title
+            content.body = item.body
+            content.sound = .default
 
-            guard let targetDate = calendar.date(byAdding: .day, value: dayOffset, to: now) else { continue }
-
-            // Check if notifications should be paused (summer mode)
-            let solsticeInfo = SolsticeInfo(for: targetDate)
-            if solsticeInfo.shouldPauseForSummer(date: targetDate, summerModeEnabled: preferences.pauseAfterSummerSolstice) {
-                continue
-            }
-
-            // Determine notification time for this day
-            let notificationDate: Date
-            if preferences.notifyAtSunrise {
-                if let daylightInfo = SolarCalculator.calculateDaylight(for: targetDate, at: location) {
-                    notificationDate = daylightInfo.sunrise
-                } else {
-                    continue
-                }
-            } else {
-                let customTime = preferences.customNotificationTime
-                let timeComponents = calendar.dateComponents([.hour, .minute], from: customTime)
-
-                var dayComponents = calendar.dateComponents([.year, .month, .day], from: targetDate)
-                dayComponents.hour = timeComponents.hour
-                dayComponents.minute = timeComponents.minute
-                dayComponents.second = 0
-
-                guard let scheduledTime = calendar.date(from: dayComponents) else { continue }
-                notificationDate = scheduledTime
-            }
-
-            // Skip if the notification time has already passed
-            guard notificationDate > now else { continue }
-
-            // Build content for this specific day
-            guard let content = buildNotificationContent(for: targetDate, at: location, preferences: preferences) else {
-                continue
-            }
-
-            // Create trigger
-            let triggerComponents = calendar.dateComponents([.year, .month, .day, .hour, .minute], from: notificationDate)
-            let trigger = UNCalendarNotificationTrigger(dateMatching: triggerComponents, repeats: false)
-
-            // Create request with unique identifier for each day
-            let identifier = "\(notificationIdentifierPrefix)-\(scheduledCount)"
+            let components = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: item.fireDate)
             let request = UNNotificationRequest(
-                identifier: identifier,
+                identifier: "\(identifierPrefix)-\(index)",
                 content: content,
-                trigger: trigger
+                trigger: UNCalendarNotificationTrigger(dateMatching: components, repeats: false)
             )
 
             do {
-                try await notificationCenter.add(request)
-                scheduledCount += 1
-                if firstScheduledDate == nil {
-                    firstScheduledDate = notificationDate
-                }
+                try await center.add(request)
+                firstScheduled = firstScheduled ?? item.fireDate
             } catch {
-                print("Failed to schedule notification for day \(dayOffset): \(error)")
+                print("Failed to schedule notification for \(item.fireDate): \(error)")
             }
         }
 
-        await MainActor.run {
-            lastScheduledDate = firstScheduledDate
-        }
-
-        // Store today's data for comparison
-        if let todayInfo = daylightDataManager.calculateDaylightInfo(for: now, at: location) {
-            daylightDataManager.storeDaylightData(todayInfo.current)
-        }
+        return firstScheduled
     }
+
+    // MARK: - Display
 
     var formattedNextNotification: String? {
-        guard let date = lastScheduledDate else { return nil }
-
-        let formatter = DateFormatter()
+        guard let date = nextNotificationDate else { return nil }
         let calendar = Calendar.current
-
-        if calendar.isDateInToday(date) {
-            formatter.dateFormat = "'Today at' h:mm a"
-        } else if calendar.isDateInTomorrow(date) {
-            formatter.dateFormat = "'Tomorrow at' h:mm a"
-        } else {
-            formatter.dateFormat = "MMM d 'at' h:mm a"
-        }
-
-        return formatter.string(from: date)
+        let time = DateText.string(date, format: "h:mm a")
+        if calendar.isDateInToday(date) { return "Today at \(time)" }
+        if calendar.isDateInTomorrow(date) { return "Tomorrow at \(time)" }
+        return "\(DateText.string(date, format: "MMM d")) at \(time)"
     }
 
-    // MARK: - Content Building
-
-    private func buildNotificationContent(for date: Date, at location: CLLocationCoordinate2D, preferences: UserPreferences) -> UNMutableNotificationContent? {
-        let content = UNMutableNotificationContent()
-        content.sound = .default
-
-        // Check for solstice
-        let solsticeInfo = SolsticeInfo(for: date)
-        if let solsticeType = solsticeInfo.isSolstice(date) {
-            content.title = SolsticeInfo.solsticeEmoji(for: solsticeType)
-            content.body = SolsticeInfo.solsticeMessage(for: solsticeType)
-            return content
-        }
-
-        // Calculate daylight comparison
-        guard let (_, comparison) = daylightDataManager.calculateDaylightInfo(for: date, at: location),
-              let comp = comparison else {
-            // First launch - no previous data
-            if let daylightInfo = SolarCalculator.calculateDaylight(for: date, at: location) {
-                content.title = "☀️ Today's Daylight"
-                content.body = "You have \(daylightInfo.formattedDuration) of daylight today."
-                return content
-            }
-            return nil
-        }
-
-        // Build notification based on preferences
-        let emoji = comp.emoji
-        var parts: [String] = []
-
-        if preferences.showDailyChange {
-            parts.append(comp.dailyChangeFormatted)
-        }
-
-        if preferences.showChangeSinceSolstice {
-            parts.append(comp.cumulativeChangeFormatted)
-        }
-
-        if parts.isEmpty {
-            return nil
-        }
-
-        content.title = "\(emoji) Daylight Update"
-        content.body = parts.joined(separator: " | ")
-
-        return content
-    }
-
-    // MARK: - Preview
-
-    func generatePreviewMessage(for date: Date, at location: CLLocationCoordinate2D, preferences: UserPreferences) -> String {
-        // Check for solstice
-        let solsticeInfo = SolsticeInfo(for: date)
-        if let solsticeType = solsticeInfo.isSolstice(date) {
-            return "\(SolsticeInfo.solsticeEmoji(for: solsticeType)) \(SolsticeInfo.solsticeMessage(for: solsticeType))"
-        }
-
-        // Calculate comparison
-        guard let (_, comparison) = daylightDataManager.calculateDaylightInfo(for: date, at: location),
-              let comp = comparison else {
-            if let daylightInfo = SolarCalculator.calculateDaylight(for: date, at: location) {
-                return "☀️ You have \(daylightInfo.formattedDuration) of daylight today."
-            }
-            return "Unable to calculate daylight information."
-        }
-
-        var parts: [String] = []
-
-        if preferences.showDailyChange {
-            parts.append(comp.dailyChangeFormatted)
-        }
-
-        if preferences.showChangeSinceSolstice {
-            parts.append(comp.cumulativeChangeFormatted)
-        }
-
-        if parts.isEmpty {
+    /// What today's notification would say, for the preview in Settings.
+    func previewMessage(settings: NotificationSettings, location: SavedLocation) -> String {
+        let snapshot = DaylightSnapshot(location: location)
+        guard let message = NotificationPlanner.message(for: snapshot, settings: settings) else {
             return "No content selected."
         }
-
-        return parts.joined(separator: " | ")
+        return snapshot.isSolsticeDay ? "\(message.title) \(message.body)" : message.body
     }
 }

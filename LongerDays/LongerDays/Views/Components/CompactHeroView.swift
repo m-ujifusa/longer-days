@@ -1,14 +1,10 @@
 import SwiftUI
 
 struct CompactHeroView: View {
-    let changeSeconds: Int
-    let progress: Double  // 0.0 to 1.0
-    let isGainingDaylight: Bool
-    let daysSinceSolstice: Int
+    let snapshot: DaylightSnapshot
 
-    private var endLabel: String {
-        isGainingDaylight ? "summer solstice" : "winter solstice"
-    }
+    private var progress: Double { snapshot.progress }
+    private var isGainingDaylight: Bool { snapshot.isGainingDaylight }
 
     private var percentageText: String {
         "\(Int(progress * 100))%"
@@ -22,7 +18,7 @@ struct CompactHeroView: View {
                     .font(.system(size: 52, weight: .bold, design: .rounded))
                     .foregroundColor(isGainingDaylight ? Theme.accent : Theme.negative)
 
-                Text("\(percentageText) of the way to \(endLabel)")
+                Text("\(percentageText) of the way to the \(snapshot.nextSolsticeName)")
                     .font(.subheadline)
                     .foregroundColor(Theme.secondaryText)
             }
@@ -63,18 +59,7 @@ struct CompactHeroView: View {
     }
 
     private var formattedChange: String {
-        let absSeconds = abs(changeSeconds)
-        let hours = absSeconds / 3600
-        let minutes = (absSeconds % 3600) / 60
-        let seconds = absSeconds % 60
-
-        let sign = changeSeconds >= 0 ? "+" : "-"
-
-        if hours > 0 {
-            return "\(sign)\(hours)h \(minutes)m \(seconds)s"
-        } else {
-            return "\(sign)\(minutes)m \(seconds)s"
-        }
+        DurationFormat.hms(snapshot.cumulativeChangeSeconds, signed: true)
     }
 }
 
@@ -83,26 +68,9 @@ struct CompactHeroView: View {
         Theme.background.ignoresSafeArea()
 
         VStack(spacing: 20) {
-            CompactHeroView(
-                changeSeconds: 563,  // 9m 23s
-                progress: 0.1,
-                isGainingDaylight: true,
-                daysSinceSolstice: 17
-            )
-
-            CompactHeroView(
-                changeSeconds: 5523,  // 1h 32m 3s
-                progress: 0.45,
-                isGainingDaylight: true,
-                daysSinceSolstice: 82
-            )
-
-            CompactHeroView(
-                changeSeconds: -2340,
-                progress: 0.3,
-                isGainingDaylight: false,
-                daysSinceSolstice: 55
-            )
+            CompactHeroView(snapshot: .preview(month: 1, day: 7))
+            CompactHeroView(snapshot: .preview(month: 3, day: 14))
+            CompactHeroView(snapshot: .preview(month: 8, day: 15))
         }
         .padding()
     }

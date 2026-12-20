@@ -1,114 +1,78 @@
 import SwiftUI
-import CoreLocation
-import WidgetKit
 
 struct MainView: View {
     @EnvironmentObject var locationManager: LocationManager
     @EnvironmentObject var userPreferences: UserPreferences
+    @EnvironmentObject var notificationManager: NotificationManager
+    @Environment(\.scenePhase) private var scenePhase
 
     @State private var showSettings = false
+    @State private var snapshot: DaylightSnapshot?
 
-    // Computed solar data
-    @State private var daylightInfo: SolarCalculator.DaylightInfo?
-    @State private var cumulativeChangeSeconds: Int = 0
-    @State private var dailyChangeSeconds: Int = 0
-    @State private var velocitySeconds: Int = 0
-    @State private var progress: Double = 0
-    @State private var isGainingDaylight: Bool = true
-    @State private var recentSolsticeType: SolsticeInfo.SolsticeType = .winter
-    @State private var daysSinceSolstice: Int = 0
-    @State private var daysUntilEquinox: Int? = nil
-    @State private var nextEquinoxType: SolsticeInfo.EquinoxType? = nil
-    @State private var daysUntilSolstice: Int? = nil
-    @State private var nextSolsticeType: SolsticeInfo.SolsticeType? = nil
-    @State private var peakVelocitySeconds: Int = 0
-    @State private var peakDate: Date = Date()
+    /// Keeps the current time and sun position moving while the app is open.
+    private let minuteTimer = Timer.publish(every: 60, on: .main, in: .common).autoconnect()
 
     var body: some View {
-        NavigationView {
+        NavigationStack {
             ZStack {
                 Theme.background.ignoresSafeArea()
 
-                if locationManager.hasLocation {
-                    ScrollView {
-                        VStack(spacing: 20) {
-                            // Compact Hero Section
-                            CompactHeroView(
-                                changeSeconds: cumulativeChangeSeconds,
-                                progress: progress,
-                                isGainingDaylight: isGainingDaylight,
-                                daysSinceSolstice: daysSinceSolstice
-                            )
-                            .padding(.top, 20)
-
-                            // Velocity (2nd from top)
-                            VelocityView(
-                                velocitySeconds: velocitySeconds,
-                                peakVelocitySeconds: peakVelocitySeconds,
-                                peakDate: peakDate,
-                                isGainingDaylight: isGainingDaylight
-                            )
-
-                            // Sunrise/Sunset Card (Apple Weather style)
-                            if let info = daylightInfo {
-                                SunriseSunsetCard(
-                                    sunrise: info.sunrise,
-                                    sunset: info.sunset,
-                                    firstLight: info.civilDawn,
-                                    lastLight: info.civilDusk,
-                                    daylightDuration: info.daylightDuration,
-                                    currentTime: Date()
-                                )
-                            }
-
-                            // Countdowns
-                            CountdownsView(
-                                daysSinceSolstice: daysSinceSolstice,
-                                daysUntilEquinox: daysUntilEquinox,
-                                daysUntilNextSolstice: daysUntilSolstice,
-                                isGainingDaylight: isGainingDaylight,
-                                recentSolsticeType: recentSolsticeType,
-                                nextEquinoxType: nextEquinoxType,
-                                nextSolsticeType: nextSolsticeType
-                            )
-
-                            // Monthly Averages (Apple Weather style)
-                            if let location = locationManager.currentLocation {
-                                MonthlyAveragesView(location: location)
-                            }
-
-                            Spacer(minLength: 40)
-                        }
-                        .padding(.horizontal, 20)
-                    }
+                if let snapshot {
+                    dashboard(snapshot)
                 } else {
                     noLocationView
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showSettings = true
                     } label: {
                         Image(systemName: "gearshape.fill")
-                            .foregroundColor(Theme.secondaryText)
+                            .foregroundStyle(Theme.secondaryText)
                     }
+                    .accessibilityLabel("Settings")
                 }
             }
             .sheet(isPresented: $showSettings) {
                 SettingsView()
                     .environmentObject(locationManager)
                     .environmentObject(userPreferences)
-            }
-            .onAppear {
-                refreshData()
-            }
-            .onChange(of: locationManager.locationName) { _, _ in
-                refreshData()
+                    .environmentObject(notificationManager)
             }
         }
         .preferredColorScheme(.dark)
+        .onAppear(perform: refresh)
+        .onChange(of: locationManager.location) { _, _ in refresh() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { refresh() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in refresh() }
+        .onReceive(minuteTimer) { _ in refresh() }
+    }
+
+    private func dashboard(_ snapshot: DaylightSnapshot) -> some View {
+        ScrollView {
+            VStack(spacing: 20) {
+                CompactHeroView(snapshot: snapshot)
+                    .padding(.top, 20)
+
+                VelocityView(snapshot: snapshot)
+
+                if let daylight = snapshot.daylight {
+                    SunriseSunsetCard(daylight: daylight, currentTime: snapshot.date)
+                }
+
+                CountdownsView(snapshot: snapshot)
+
+                MonthlyAveragesView(location: snapshot.location)
+
+                Spacer(minLength: 40)
+            }
+            .padding(.horizontal, 20)
+        }
+        .environment(\.timeZone, snapshot.location.timeZone)
     }
 
     // MARK: - No Location View
@@ -117,16 +81,16 @@ struct MainView: View {
         VStack(spacing: 20) {
             Image(systemName: "location.slash.fill")
                 .font(.system(size: 48))
-                .foregroundColor(Theme.secondaryText)
+                .foregroundStyle(Theme.secondaryText)
 
             Text("Location Required")
                 .font(.title2)
                 .fontWeight(.semibold)
-                .foregroundColor(Theme.primaryText)
+                .foregroundStyle(Theme.primaryText)
 
             Text("Set your location to see daylight information")
                 .font(.subheadline)
-                .foregroundColor(Theme.secondaryText)
+                .foregroundStyle(Theme.secondaryText)
                 .multilineTextAlignment(.center)
 
             Button {
@@ -134,88 +98,26 @@ struct MainView: View {
             } label: {
                 Text("Set Location")
                     .font(.headline)
-                    .foregroundColor(Theme.background)
+                    .foregroundStyle(Theme.background)
                     .padding(.horizontal, 32)
                     .padding(.vertical, 12)
                     .background(Theme.accent)
-                    .cornerRadius(12)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
             }
         }
         .padding()
     }
 
-    // MARK: - Data Refresh
+    // MARK: - Data
 
-    private func refreshData() {
-        guard let location = locationManager.currentLocation else { return }
-
-        let today = Date()
-        let calendar = Calendar.current
-        let yesterday = calendar.date(byAdding: .day, value: -1, to: today)!
-
-        // Get daylight info
-        daylightInfo = SolarCalculator.calculateDaylight(for: today, at: location)
-
-        // Get solstice info
-        let solsticeInfo = SolsticeInfo(for: today)
-        let (recentSolstice, solsticeType) = solsticeInfo.mostRecentSolstice(before: today)
-        recentSolsticeType = solsticeType
-        isGainingDaylight = solsticeInfo.season(for: today) == .gainingDaylight
-
-        // Calculate cumulative change
-        cumulativeChangeSeconds = SolarCalculator.cumulativeDaylightChangeSeconds(
-            since: recentSolstice,
-            to: today,
-            at: location
-        ) ?? 0
-
-        // Calculate daily change
-        dailyChangeSeconds = SolarCalculator.dailyChangeSeconds(
-            from: yesterday,
-            to: today,
-            at: location
-        ) ?? 0
-
-        // Calculate velocity (use daily change - today vs yesterday)
-        velocitySeconds = dailyChangeSeconds
-
-        // Calculate peak velocity (at equinox)
-        // Peak rate of change occurs at equinoxes
-        if isGainingDaylight {
-            peakDate = solsticeInfo.springEquinox
-        } else {
-            peakDate = solsticeInfo.fallEquinox
-        }
-        peakVelocitySeconds = abs(SolarCalculator.daylightVelocity(for: peakDate, at: location) ?? 200)
-
-        // Get progress through half-year
-        progress = solsticeInfo.progressThroughHalfYear(for: today)
-
-        // Get countdowns
-        daysSinceSolstice = solsticeInfo.daysSinceSolstice(from: today)
-
-        if let equinox = solsticeInfo.daysUntilEquinox(from: today) {
-            daysUntilEquinox = equinox.days
-            nextEquinoxType = equinox.type
-        }
-
-        if let solstice = solsticeInfo.daysUntilSolstice(from: today) {
-            daysUntilSolstice = solstice.days
-            nextSolsticeType = solstice.type
-        }
-
-        // Update widget data
-        SharedDataManager.shared.updateWidgetData(
-            location: location,
-            locationName: locationManager.locationName
-        )
-        WidgetCenter.shared.reloadAllTimelines()
+    private func refresh() {
+        snapshot = locationManager.location.map { DaylightSnapshot(location: $0) }
     }
-
 }
 
 #Preview {
     MainView()
         .environmentObject(LocationManager())
         .environmentObject(UserPreferences())
+        .environmentObject(NotificationManager())
 }
