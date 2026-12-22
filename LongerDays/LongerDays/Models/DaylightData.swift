@@ -86,8 +86,10 @@ struct DaylightComparison {
 
 class DaylightDataManager: ObservableObject {
     private let userDefaults = UserDefaults.standard
-    private let previousDataKey = "previousDaylightData"
-    private let solsticeDataKey = "solsticeDaylightData"
+    // Bump the version when SolarCalculator's results change, so that cached
+    // values from the old formula are never compared with new ones.
+    private let previousDataKey = "previousDaylightData.v2"
+    private let solsticeDataKey = "solsticeDaylightData.v2"
 
     @Published var previousDayData: DaylightData?
     @Published var solsticeData: DaylightData?

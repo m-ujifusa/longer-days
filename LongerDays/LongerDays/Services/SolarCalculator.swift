@@ -26,16 +26,14 @@ struct SolarCalculator {
 
     /// Calculate sunrise and sunset for a given date and location
     static func calculateDaylight(for date: Date, at location: CLLocationCoordinate2D) -> DaylightInfo? {
-        let timeZone = TimeZone.current
-
-        guard let sunrise = calculateSunrise(for: date, at: location, timeZone: timeZone),
-              let sunset = calculateSunset(for: date, at: location, timeZone: timeZone) else {
+        guard let sunrise = calculateSunTime(for: date, at: location, isRising: true),
+              let sunset = calculateSunTime(for: date, at: location, isRising: false) else {
             return nil
         }
 
         // Calculate civil twilight (sun 6° below horizon)
-        let civilDawn = calculateSunTime(for: date, at: location, timeZone: timeZone, isRising: true, zenithDegrees: 96.0)
-        let civilDusk = calculateSunTime(for: date, at: location, timeZone: timeZone, isRising: false, zenithDegrees: 96.0)
+        let civilDawn = calculateSunTime(for: date, at: location, isRising: true, zenithDegrees: 96.0)
+        let civilDusk = calculateSunTime(for: date, at: location, isRising: false, zenithDegrees: 96.0)
 
         let duration = sunset.timeIntervalSince(sunrise)
         return DaylightInfo(sunrise: sunrise, sunset: sunset, daylightDuration: duration, civilDawn: civilDawn, civilDusk: civilDusk)
@@ -115,64 +113,79 @@ struct SolarCalculator {
 
     // MARK: - NOAA Solar Calculation Algorithm
 
-    private static func calculateSunrise(for date: Date, at location: CLLocationCoordinate2D, timeZone: TimeZone) -> Date? {
-        return calculateSunTime(for: date, at: location, timeZone: timeZone, isRising: true, zenithDegrees: 90.833)
-    }
+    /// Zenith angle at sunrise/sunset: 90° plus 50 arcminutes for refraction and the solar radius
+    private static let sunriseZenithDegrees = 90.833
 
-    private static func calculateSunset(for date: Date, at location: CLLocationCoordinate2D, timeZone: TimeZone) -> Date? {
-        return calculateSunTime(for: date, at: location, timeZone: timeZone, isRising: false, zenithDegrees: 90.833)
-    }
+    /// The time the sun crosses the given zenith on the local calendar day containing `date`,
+    /// or nil if it never does (polar day/night).
+    private static func calculateSunTime(for date: Date, at location: CLLocationCoordinate2D, isRising: Bool, zenithDegrees: Double = sunriseZenithDegrees) -> Date? {
+        // Midnight UTC of the local calendar date. Working in absolute time from here
+        // keeps the result correct on days when the clocks change.
+        let localSeconds = date.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: date))
+        let utcMidnight = (localSeconds / 86400.0).rounded(.down) * 86400.0
 
-    private static func calculateSunTime(for date: Date, at location: CLLocationCoordinate2D, timeZone: TimeZone, isRising: Bool, zenithDegrees: Double = 90.833) -> Date? {
-        let calendar = Calendar.current
-        let latitude = location.latitude
-        let longitude = location.longitude
+        // Solar noon before applying the equation of time
+        let meanNoon = utcMidnight + (720.0 - 4.0 * location.longitude) * 60.0
 
-        // Get the day of year
-        let dayOfYear = calendar.ordinality(of: .day, in: .year, for: date) ?? 1
+        let latRad = radians(location.latitude)
+        let cosZenith = cos(radians(zenithDegrees))
 
-        // Calculate timezone offset in hours
-        let tzOffset = Double(timeZone.secondsFromGMT(for: date)) / 3600.0
+        // The sun moves during the day, so start at solar noon and repeatedly
+        // re-evaluate its position at the latest estimate of the event time.
+        var eventTime = meanNoon
+        var cosHA = 0.0
+        for _ in 0..<5 {
+            let sun = solarPosition(at: eventTime)
+            cosHA = cosZenith / (cos(latRad) * cos(sun.declination)) - tan(latRad) * tan(sun.declination)
 
-        // Calculate the fractional year (gamma) in radians
-        let gamma = 2.0 * .pi / 365.0 * (Double(dayOfYear) - 1.0 + (12.0 - 12.0) / 24.0)
-
-        // Equation of time (minutes)
-        let eqTime = 229.18 * (0.000075 + 0.001868 * cos(gamma) - 0.032077 * sin(gamma)
-                               - 0.014615 * cos(2 * gamma) - 0.040849 * sin(2 * gamma))
-
-        // Solar declination (radians)
-        let decl = 0.006918 - 0.399912 * cos(gamma) + 0.070257 * sin(gamma)
-                 - 0.006758 * cos(2 * gamma) + 0.000907 * sin(2 * gamma)
-                 - 0.002697 * cos(3 * gamma) + 0.00148 * sin(3 * gamma)
-
-        // Hour angle for sunrise/sunset
-        let latRad = latitude * .pi / 180.0
-        let zenith = zenithDegrees * .pi / 180.0
-
-        let cosHA = (cos(zenith) / (cos(latRad) * cos(decl))) - tan(latRad) * tan(decl)
-
-        // Check if sun never rises or sets at this location on this day
-        if cosHA > 1.0 || cosHA < -1.0 {
-            return nil
+            // Clamp so that an early estimate just past the polar limit can still converge
+            let hourAngle = degrees(acos(min(1.0, max(-1.0, cosHA))))
+            let minutesFromNoon = (isRising ? -4.0 : 4.0) * hourAngle
+            eventTime = meanNoon + (minutesFromNoon - sun.equationOfTime) * 60.0
         }
 
-        var ha = acos(cosHA) * 180.0 / .pi
+        // The sun never rises or never sets at this location on this day
+        guard abs(cosHA) <= 1.0 else { return nil }
 
-        if isRising {
-            ha = -ha
-        }
-
-        // Calculate solar noon
-        let solarNoon = (720.0 - 4.0 * longitude - eqTime + tzOffset * 60.0) / 1440.0
-
-        // Calculate sunrise/sunset time as fraction of day
-        let timeFrac = solarNoon + ha * 4.0 / 1440.0
-
-        // Convert to Date
-        let startOfDay = calendar.startOfDay(for: date)
-        let secondsFromMidnight = timeFrac * 24.0 * 3600.0
-
-        return startOfDay.addingTimeInterval(secondsFromMidnight)
+        return Date(timeIntervalSince1970: eventTime)
     }
+
+    /// Solar declination (radians) and equation of time (minutes) at a Unix time,
+    /// using the NOAA solar calculator equations (from Meeus, "Astronomical Algorithms")
+    private static func solarPosition(at unixTime: TimeInterval) -> (declination: Double, equationOfTime: Double) {
+        // Julian centuries since J2000.0 (JD 2451545.0 = 2000-01-01 12:00 UTC)
+        let t = (unixTime - 946_728_000.0) / (86400.0 * 36525.0)
+
+        let meanLongitude = radians((280.46646 + t * (36000.76983 + t * 0.0003032)).truncatingRemainder(dividingBy: 360.0))
+        let meanAnomaly = radians(357.52911 + t * (35999.05029 - t * 0.0001537))
+        let eccentricity = 0.016708634 - t * (0.000042037 + t * 0.0000001267)
+
+        let equationOfCenter = radians(
+            sin(meanAnomaly) * (1.914602 - t * (0.004817 + t * 0.000014))
+            + sin(2.0 * meanAnomaly) * (0.019993 - t * 0.000101)
+            + sin(3.0 * meanAnomaly) * 0.000289
+        )
+
+        // Apparent longitude and obliquity, corrected for nutation and aberration
+        let ascendingNode = radians(125.04 - 1934.136 * t)
+        let apparentLongitude = meanLongitude + equationOfCenter - radians(0.00569 + 0.00478 * sin(ascendingNode))
+        let meanObliquitySeconds = 21.448 - t * (46.815 + t * (0.00059 - t * 0.001813))
+        let obliquity = radians(23.0 + (26.0 + meanObliquitySeconds / 60.0) / 60.0 + 0.00256 * cos(ascendingNode))
+
+        let declination = asin(sin(obliquity) * sin(apparentLongitude))
+
+        let y = tan(obliquity / 2.0) * tan(obliquity / 2.0)
+        let equationOfTime = 4.0 * degrees(
+            y * sin(2.0 * meanLongitude)
+            - 2.0 * eccentricity * sin(meanAnomaly)
+            + 4.0 * eccentricity * y * sin(meanAnomaly) * cos(2.0 * meanLongitude)
+            - 0.5 * y * y * sin(4.0 * meanLongitude)
+            - 1.25 * eccentricity * eccentricity * sin(2.0 * meanAnomaly)
+        )
+
+        return (declination, equationOfTime)
+    }
+
+    private static func radians(_ degrees: Double) -> Double { degrees * .pi / 180.0 }
+    private static func degrees(_ radians: Double) -> Double { radians * 180.0 / .pi }
 }

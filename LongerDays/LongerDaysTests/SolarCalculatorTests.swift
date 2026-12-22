@@ -531,6 +531,63 @@ final class SolarCalculatorTests: XCTestCase {
         print("Equator winter daylight: \(winterDaylight.daylightMinutes) minutes")
         print("Equator summer daylight: \(summerDaylight.daylightMinutes) minutes")
     }
+
+    // MARK: - Ephemeris Accuracy Tests
+
+    let seattle = CLLocationCoordinate2D(latitude: 47.6062, longitude: -122.3321)
+    let london = CLLocationCoordinate2D(latitude: 51.5074, longitude: -0.1278)
+
+    private func localNoon(_ year: Int, _ month: Int, _ day: Int) -> Date {
+        Calendar.current.date(from: DateComponents(year: year, month: month, day: day, hour: 12))!
+    }
+
+    private func utc(_ iso8601: String) -> Date {
+        ISO8601DateFormatter().date(from: iso8601)!
+    }
+
+    func testDecemberSolsticeTimes() throws {
+        let date = localNoon(2026, 12, 21)
+
+        let seattleInfo = try XCTUnwrap(SolarCalculator.calculateDaylight(for: date, at: seattle))
+        XCTAssertEqual(seattleInfo.sunrise.timeIntervalSince(utc("2026-12-21T15:54:49Z")), 0, accuracy: 15)
+        XCTAssertEqual(seattleInfo.sunset.timeIntervalSince(utc("2026-12-22T00:20:18Z")), 0, accuracy: 15)
+
+        let londonInfo = try XCTUnwrap(SolarCalculator.calculateDaylight(for: date, at: london))
+        XCTAssertEqual(londonInfo.sunrise.timeIntervalSince(utc("2026-12-21T08:03:46Z")), 0, accuracy: 15)
+        XCTAssertEqual(londonInfo.sunset.timeIntervalSince(utc("2026-12-21T15:53:25Z")), 0, accuracy: 15)
+    }
+
+    func testEquinoxDayLength() throws {
+        // The old day-of-year series gave 725.8 minutes here
+        let info = try XCTUnwrap(SolarCalculator.calculateDaylight(for: localNoon(2026, 3, 20), at: seattle))
+        XCTAssertEqual(info.daylightDuration / 60, 730.7, accuracy: 0.5)
+    }
+
+    func testResultDoesNotDependOnTimeOfDay() throws {
+        let start = Calendar.current.startOfDay(for: localNoon(2026, 3, 20))
+        let morning = try XCTUnwrap(SolarCalculator.calculateDaylight(for: start, at: seattle))
+        let evening = try XCTUnwrap(SolarCalculator.calculateDaylight(for: start.addingTimeInterval(23 * 3600), at: seattle))
+        XCTAssertEqual(morning.sunrise, evening.sunrise)
+        XCTAssertEqual(morning.sunset, evening.sunset)
+    }
+
+    func testClockChangeDaysAreContinuous() throws {
+        // Consecutive sunrises are always about 24 hours apart, whatever the device's clocks do
+        var previous = try XCTUnwrap(SolarCalculator.calculateDaylight(for: localNoon(2026, 1, 1), at: seattle)).sunrise
+        for offset in 1..<365 {
+            let date = Calendar.current.date(byAdding: .day, value: offset, to: localNoon(2026, 1, 1))!
+            let sunrise = try XCTUnwrap(SolarCalculator.calculateDaylight(for: date, at: seattle)).sunrise
+            XCTAssertEqual(sunrise.timeIntervalSince(previous), 86400, accuracy: 180, "\(date)")
+            previous = sunrise
+        }
+    }
+
+    func testPolarDayAndNightReturnNil() {
+        let tromso = CLLocationCoordinate2D(latitude: 69.6492, longitude: 18.9553)
+        XCTAssertNil(SolarCalculator.calculateDaylight(for: localNoon(2026, 6, 21), at: tromso))
+        XCTAssertNil(SolarCalculator.calculateDaylight(for: localNoon(2026, 12, 21), at: tromso))
+        XCTAssertNotNil(SolarCalculator.calculateDaylight(for: localNoon(2026, 3, 20), at: tromso))
+    }
 }
 
 // Helper for approximate equality
